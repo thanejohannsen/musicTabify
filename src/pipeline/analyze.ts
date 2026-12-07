@@ -1,0 +1,154 @@
+// Orchestrates the whole pipeline in the browser: decode -> separate (worker) -> melody -> chords.
+
+import { BasicPitch } from '@spotify/basic-pitch';
+import { detectChords, type ChordAnalysis } from './chords';
+import { melodyPitchClasses, toMonophonic, transcribePolyphonic, BASIC_PITCH_SAMPLE_RATE, type MelodyNote } from './melody';
+import { resample, rms, toMono } from './dsp';
+import { STEM_NAMES, type Stem, type StemName, type WorkerRequest, type WorkerResponse } from './protocol';
+
+export const ANALYSIS_SAMPLE_RATE = 44100;
+
+export interface Clip {
+  left: Float32Array;
+  right: Float32Array;
+  sampleRate: number;
+  /** Where the clip starts in the original file, seconds. */
+  offset: number;
+  duration: number;
+  fileDuration: number;
+}
+
+export type Stage = 'decode' | 'download' | 'load' | 'separate' | 'resample' | 'melody' | 'chords';
+
+export interface ProgressEvent {
+  stage: Stage;
+  value: number;
+  detail?: string;
+}
+
+export interface AnalysisResult {
+  clip: Clip;
+  stems: Record<StemName, Stem>;
+  /** Loudness of each stem relative to the loudest one, 0..1. */
+  stemLevels: Record<StemName, number>;
+  vocalMelody: MelodyNote[];
+  /** Highest notes of the instrumental: useful when the hook is a synth lead, not a voice. */
+  instrumentalTopLine: MelodyNote[];
+  chords: ChordAnalysis;
+  backend: string;
+  timings: Record<string, number>;
+}
+
+/** Decode an audio file and cut out the part to analyse, resampled to 44.1 kHz stereo. */
+export async function decodeClip(file: Blob, offset: number, maxDuration: number): Promise<Clip> {
+  const bytes = await file.arrayBuffer();
+  const ctx = new OfflineAudioContext(2, 1, ANALYSIS_SAMPLE_RATE);
+  const buf = await ctx.decodeAudioData(bytes);
+  const fileDuration = buf.duration;
+  const start = Math.max(0, Math.min(offset, Math.max(0, fileDuration - 1)));
+  const s0 = Math.floor(start * buf.sampleRate);
+  const s1 = Math.min(buf.length, s0 + Math.floor(maxDuration * buf.sampleRate));
+  const left = buf.getChannelData(0).slice(s0, s1);
+  const right = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice(s0, s1);
+  return { left, right, sampleRate: buf.sampleRate, offset: start, duration: (s1 - s0) / buf.sampleRate, fileDuration };
+}
+
+export class Analyzer {
+  private worker: Worker | null = null;
+  private basicPitch: BasicPitch | null = null;
+
+  private getWorker(): Worker {
+    this.worker ??= new Worker(new URL('./separate.worker.ts', import.meta.url), { type: 'module' });
+    return this.worker;
+  }
+
+  private getBasicPitch(): BasicPitch {
+    this.basicPitch ??= new BasicPitch(`${import.meta.env.BASE_URL}models/basic-pitch/model.json`);
+    return this.basicPitch;
+  }
+
+  private separate(clip: Clip, forceCpu: boolean, onProgress: (e: ProgressEvent) => void, onLog: (m: string) => void) {
+    const worker = this.getWorker();
+    return new Promise<Extract<WorkerResponse, { type: 'result' }>>((resolve, reject) => {
+      worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
+        const msg = e.data;
+        if (msg.type === 'progress') onProgress({ stage: msg.stage, value: msg.value, detail: msg.detail });
+        else if (msg.type === 'log') onLog(msg.message);
+        else if (msg.type === 'result') resolve(msg);
+        else if (msg.type === 'error') reject(new Error(msg.message));
+      };
+      worker.onerror = (e) => reject(new Error(e.message || 'Separation worker crashed'));
+      // Send copies so the clip stays playable on the main thread.
+      const left = clip.left.slice();
+      const right = clip.right.slice();
+      const req: WorkerRequest = { type: 'separate', left, right, forceCpu };
+      worker.postMessage(req, [left.buffer, right.buffer]);
+    });
+  }
+
+  /** Fallback when the separation model can't run: analyse the full mix as if it were every stem. */
+  private fakeSeparation(clip: Clip): Extract<WorkerResponse, { type: 'result' }> {
+    const mono = resample(toMono(clip.left, clip.right), clip.sampleRate, BASIC_PITCH_SAMPLE_RATE);
+    const silent = { left: new Float32Array(clip.left.length), right: new Float32Array(clip.left.length) };
+    const full = { left: clip.left, right: clip.right };
+    return {
+      type: 'result',
+      backend: 'none (not split)',
+      seconds: 0,
+      stems: { vocals: full, other: full, bass: full, drums: silent },
+      mono22k: { vocals: mono, other: mono, bass: mono, drums: new Float32Array(mono.length) },
+    };
+  }
+
+  async analyze(
+    clip: Clip,
+    opts: { forceCpu: boolean; skipSeparation?: boolean },
+    onProgress: (e: ProgressEvent) => void,
+    onLog: (m: string) => void = () => {},
+  ): Promise<AnalysisResult> {
+    const timings: Record<string, number> = {};
+    let t = performance.now();
+    const sep = opts.skipSeparation ? this.fakeSeparation(clip) : await this.separate(clip, opts.forceCpu, onProgress, onLog);
+    timings.separation = sep.seconds;
+    timings.separationTotal = (performance.now() - t) / 1000;
+
+    const levels = {} as Record<StemName, number>;
+    for (const name of STEM_NAMES) levels[name] = rms(sep.mono22k[name]);
+    const maxLevel = Math.max(...Object.values(levels), 1e-9);
+    for (const name of STEM_NAMES) levels[name] /= maxLevel;
+
+    t = performance.now();
+    const bp = this.getBasicPitch();
+    onProgress({ stage: 'melody', value: 0, detail: 'vocals' });
+    const vocalNotes = await transcribePolyphonic(bp, sep.mono22k.vocals, { minFreq: 70, maxFreq: 1400, minNoteSeconds: 0.1 }, (p) =>
+      onProgress({ stage: 'melody', value: p * 0.5, detail: 'vocals' }),
+    );
+    const vocalMelody = toMonophonic(vocalNotes, 'loudest');
+    const otherNotes = await transcribePolyphonic(bp, sep.mono22k.other, { minFreq: 100, maxFreq: 2000, minNoteSeconds: 0.1 }, (p) =>
+      onProgress({ stage: 'melody', value: 0.5 + p * 0.5, detail: 'instrumental' }),
+    );
+    const instrumentalTopLine = toMonophonic(otherNotes, 'highest');
+    timings.melody = (performance.now() - t) / 1000;
+
+    t = performance.now();
+    onProgress({ stage: 'chords', value: 0 });
+    await new Promise((r) => setTimeout(r, 0));
+    const chords = detectChords(sep.mono22k.other, sep.mono22k.bass, {
+      sampleRate: BASIC_PITCH_SAMPLE_RATE,
+      keyHint: levels.vocals > 0.15 ? melodyPitchClasses(vocalMelody) : undefined,
+    });
+    onProgress({ stage: 'chords', value: 1 });
+    timings.chords = (performance.now() - t) / 1000;
+
+    return {
+      clip,
+      stems: sep.stems,
+      stemLevels: levels,
+      vocalMelody,
+      instrumentalTopLine,
+      chords,
+      backend: sep.backend,
+      timings,
+    };
+  }
+}

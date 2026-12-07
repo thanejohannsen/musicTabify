@@ -1,0 +1,57 @@
+.app { max-width: 1000px; margin: 0 auto; padding: 24px 16px 64px; }
+header h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
+.sub { color: var(--muted); margin: 4px 0 20px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+.card h2 { font-size: 15px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.card h3 { font-size: 14px; margin: 16px 0 6px; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.drop { border-style: dashed; text-align: center; padding: 28px; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.drop:hover, .drop.dragging { border-color: var(--accent); background: #1b2030; }
+.controls { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+.controls label { display: flex; flex-direction: column; font-size: 13px; color: var(--muted); gap: 4px; }
+.controls label.check { flex-direction: row; align-items: center; gap: 8px; }
+.controls input[type='number'] { width: 90px; background: #0f1115; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+button { background: var(--accent); color: #0b0d12; border: 0; border-radius: 8px; padding: 9px 18px; font-weight: 600; cursor: pointer; margin-left: auto; }
+button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+button.secondary + button { margin-left: 0; }
+button:disabled { opacity: 0.6; cursor: default; }
+.stages { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.stages li { display: grid; grid-template-columns: 1fr 200px; gap: 12px; align-items: center; font-size: 14px; color: var(--muted); }
+.stages li.active, .stages li.done { color: var(--text); }
+.bar, .level { display: block; height: 6px; background: #0f1115; border-radius: 3px; overflow: hidden; }
+.bar > span, .level > span { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
+.stages li.done .bar > span { background: #4cc38a; }
+.error { border-color: #6b2a2a; background: #241416; color: #ffb4b4; }
+.summary { display: flex; gap: 28px; align-items: flex-start; flex-wrap: wrap; }
+.summary .grow { flex: 1; min-width: 240px; }
+.big { font-size: 26px; font-weight: 700; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.chip { background: #232a3b; border: 1px solid #2f3850; padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+.timeline { display: flex; height: 44px; border-radius: 8px; overflow: hidden; gap: 1px; background: var(--line); }
+.seg { flex-basis: 0; background: #3a4a7a; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; min-width: 0; }
+.seg.nc { background: #1d2130; color: var(--muted); }
+.axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 4px; }
+.pianoroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: #12151b; }
+.pr-white { fill: #161a22; }
+.pr-black { fill: #12151c; }
+.pr-label { fill: var(--muted); font-size: 9px; }
+.pr-chord { fill: #b7c4ff; font-size: 11px; font-weight: 600; }
+.pr-chordline { stroke: #2c3550; stroke-width: 1; }
+.pr-vocal { fill: var(--vocal); }
+.pr-top { fill: var(--top); opacity: 0.55; }
+.legend { font-size: 13px; color: var(--muted); margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.sw.vocal { background: var(--vocal); }
+.sw.top { background: var(--top); opacity: 0.7; margin-left: 10px; }
+.phrases { display: grid; gap: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.phrase { display: flex; flex-wrap: wrap; gap: 6px; }
+.phrase .time { width: 52px; }
+.note { background: #1f2430; padding: 1px 6px; border-radius: 4px; }
+.stems { display: grid; gap: 8px; }
+.stem { display: grid; grid-template-columns: 110px 80px 1fr auto; gap: 12px; align-items: center; font-size: 14px; }
+.stem .name { text-transform: capitalize; }
+.stem audio { width: 100%; height: 32px; }
+.log pre { max-height: 220px; overflow: auto; font-size: 12px; color: var(--muted); white-space: pre-wrap; }
+.log summary { cursor: pointer; color: var(--muted); }
+@media (max-width: 640px) { .stages li { grid-template-columns: 1fr; } .stem { grid-template-columns: 80px 1fr auto; } .stem .level { display: none; } }

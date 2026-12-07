@@ -1,0 +1,371 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import './App.css';
+import { Analyzer, decodeClip, type AnalysisResult, type Clip, type ProgressEvent, type Stage } from './pipeline/analyze';
+import { chordVocabulary } from './pipeline/chords';
+import { keyName, midiToName, usesFlats } from './pipeline/music';
+import { STEM_NAMES } from './pipeline/protocol';
+import { encodeWav } from './pipeline/wav';
+import type { MelodyNote } from './pipeline/melody';
+import { PianoRoll } from './PianoRoll';
+
+const STAGES: { id: Stage; label: string }[] = [
+  { id: 'download', label: 'Download separation model (first time only, ~170 MB)' },
+  { id: 'load', label: 'Load model' },
+  { id: 'separate', label: 'Split into vocals / bass / other / drums' },
+  { id: 'resample', label: 'Prepare stems for analysis' },
+  { id: 'melody', label: 'Transcribe melody notes' },
+  { id: 'chords', label: 'Detect chords and key' },
+];
+
+type Status = 'idle' | 'decoding' | 'ready' | 'running' | 'done' | 'error';
+
+export default function App() {
+  const analyzer = useMemo(() => new Analyzer(), []);
+  const [file, setFile] = useState<File | null>(null);
+  const [fileDuration, setFileDuration] = useState<number | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [length, setLength] = useState(30);
+  const [forceCpu, setForceCpu] = useState(false);
+  const [status, setStatus] = useState<Status>('idle');
+  const [progress, setProgress] = useState<Partial<Record<Stage, ProgressEvent>>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [log, setLog] = useState<string[]>([]);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const [dragging, setDragging] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const addLog = (m: string) => setLog((l) => [...l.slice(-200), `${new Date().toLocaleTimeString()}  ${m}`]);
+
+  useEffect(() => {
+    if (status !== 'running') return;
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [status]);
+
+  useEffect(() => {
+    addLog(
+      `WebGPU: ${'gpu' in navigator ? 'available' : 'not available'} · multithreading: ${
+        self.crossOriginIsolated ? 'on' : 'off'
+      } · cores: ${navigator.hardwareConcurrency ?? '?'}`,
+    );
+  }, []);
+
+  async function pickFile(f: File) {
+    setFile(f);
+    setResult(null);
+    setError(null);
+    setProgress({});
+    setStatus('decoding');
+    try {
+      const probe = await decodeClip(f, 0, 0.1);
+      setFileDuration(probe.fileDuration);
+      setOffset(0);
+      setLength(Math.min(30, Math.floor(probe.fileDuration)) || 30);
+      setStatus('ready');
+      addLog(`Loaded ${f.name} (${probe.fileDuration.toFixed(1)} s)`);
+    } catch (e) {
+      setStatus('error');
+      setError(`Couldn't read that file as audio: ${(e as Error).message}`);
+    }
+  }
+
+  async function run(skipSeparation = false) {
+    if (!file) return;
+    setStatus('running');
+    setError(null);
+    setResult(null);
+    setProgress({});
+    setStartedAt(Date.now());
+    try {
+      const clip: Clip = await decodeClip(file, offset, length);
+      addLog(`Analysing ${clip.duration.toFixed(1)} s starting at ${clip.offset.toFixed(1)} s`);
+      const r = await analyzer.analyze(clip, { forceCpu, skipSeparation }, (p) => setProgress((prev) => ({ ...prev, [p.stage]: p })), addLog);
+      // Mark earlier stages complete even if they were skipped (e.g. cached model).
+      setProgress((prev) => {
+        const next = { ...prev };
+        for (const s of STAGES) next[s.id] = { stage: s.id, value: 1, detail: prev[s.id]?.detail };
+        return next;
+      });
+      setResult(r);
+      setStatus('done');
+      addLog(
+        `Done on ${r.backend}. Separation ${r.timings.separation.toFixed(1)} s, melody ${r.timings.melody.toFixed(1)} s, chords ${r.timings.chords.toFixed(2)} s`,
+      );
+    } catch (e) {
+      setStatus('error');
+      setError((e as Error).message);
+      addLog(`Error: ${(e as Error).message}`);
+    }
+  }
+
+  const elapsed = startedAt ? Math.round(((status === 'running' ? now : Date.now()) - startedAt) / 1000) : 0;
+
+  return (
+    <div className="app">
+      <header>
+        <h1>musicTabify</h1>
+        <p className="sub">Step 1 test bench: split a song, then pull out the melody, chords and key.</p>
+      </header>
+
+      <section
+        className={`card drop ${dragging ? 'dragging' : ''}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          const f = e.dataTransfer.files[0];
+          if (f) pickFile(f);
+        }}
+        onClick={() => status !== 'running' && inputRef.current?.click()}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac"
+          hidden
+          onChange={(e) => e.target.files?.[0] && pickFile(e.target.files[0])}
+        />
+        {file ? (
+          <div>
+            <strong>{file.name}</strong>
+            {fileDuration != null && <span className="muted"> · {fmtTime(fileDuration)}</span>}
+            <div className="muted small">Click or drop to choose a different file</div>
+          </div>
+        ) : (
+          <div>
+            <strong>Drop an audio clip here</strong>
+            <div className="muted small">or click to choose (MP3, WAV, M4A…). Nothing is uploaded; it all runs in this tab.</div>
+          </div>
+        )}
+      </section>
+
+      {file && fileDuration != null && (
+        <section className="card controls">
+          <label>
+            Start at (s)
+            <input
+              type="number"
+              min={0}
+              max={Math.max(0, Math.floor(fileDuration) - 1)}
+              value={offset}
+              onChange={(e) => setOffset(Number(e.target.value))}
+            />
+          </label>
+          <label>
+            Length (s)
+            <input type="number" min={5} max={60} value={length} onChange={(e) => setLength(Math.min(60, Number(e.target.value)))} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={forceCpu} onChange={(e) => setForceCpu(e.target.checked)} />
+            Use CPU instead of GPU (slower; try if GPU fails)
+          </label>
+          <button className="secondary" disabled={status === 'running' || status === 'decoding'} onClick={() => run(true)}
+            title="Skip stem separation and analyse the full mix. Faster, but much less accurate.">
+            Analyze without splitting
+          </button>
+          <button disabled={status === 'running' || status === 'decoding'} onClick={() => run()}>
+            {status === 'running' ? `Working… ${elapsed}s` : 'Analyze'}
+          </button>
+        </section>
+      )}
+
+      {(status === 'running' || status === 'done' || (status === 'error' && Object.keys(progress).length > 0)) && (
+        <section className="card">
+          <h2>Progress</h2>
+          <ul className="stages">
+            {STAGES.map((s) => {
+              const p = progress[s.id];
+              const v = p?.value ?? 0;
+              return (
+                <li key={s.id} className={v >= 1 ? 'done' : p ? 'active' : ''}>
+                  <span className="label">
+                    {s.label}
+                    {p?.detail && <span className="muted"> · {p.detail}</span>}
+                  </span>
+                  <span className="bar">
+                    <span style={{ width: `${Math.round(v * 100)}%` }} />
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {error && <section className="card error">{error}</section>}
+
+      {result && <Results result={result} />}
+
+      <details className="card log">
+        <summary>Log</summary>
+        <pre>{log.join('\n')}</pre>
+      </details>
+    </div>
+  );
+}
+
+function Results({ result }: { result: AnalysisResult }) {
+  const { chords, clip } = result;
+  const flats = usesFlats(chords.key);
+  const vocab = chordVocabulary(chords.segments);
+  const vocalsQuiet = result.stemLevels.vocals < 0.15;
+
+  const stemUrls = useMemo(() => {
+    const urls: Record<string, string> = {};
+    for (const name of STEM_NAMES) {
+      const s = result.stems[name];
+      urls[name] = URL.createObjectURL(encodeWav(s.left, s.right, clip.sampleRate));
+    }
+    urls.mix = URL.createObjectURL(encodeWav(clip.left, clip.right, clip.sampleRate));
+    return urls;
+  }, [result, clip]);
+  useEffect(() => () => Object.values(stemUrls).forEach((u) => URL.revokeObjectURL(u)), [stemUrls]);
+
+  const jsonUrl = useMemo(() => {
+    const data = {
+      clip: { offset: clip.offset, duration: clip.duration },
+      key: chords.key ? keyName(chords.key) : null,
+      chords: chords.segments.map((s) => ({ start: +s.start.toFixed(2), end: +s.end.toFixed(2), name: s.name, confidence: +s.confidence.toFixed(2) })),
+      vocalMelody: result.vocalMelody.map((n) => ({ start: +n.start.toFixed(2), end: +n.end.toFixed(2), note: midiToName(n.midi, flats), midi: n.midi })),
+      instrumentalTopLine: result.instrumentalTopLine.map((n) => ({ start: +n.start.toFixed(2), end: +n.end.toFixed(2), note: midiToName(n.midi, flats), midi: n.midi })),
+      stemLevels: result.stemLevels,
+      backend: result.backend,
+      timings: result.timings,
+    };
+    return URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  }, [result, clip, chords, flats]);
+
+  return (
+    <>
+      <section className="card summary">
+        <div>
+          <div className="muted small">Key</div>
+          <div className="big">{chords.key ? keyName(chords.key) : '?'}</div>
+        </div>
+        <div className="grow">
+          <div className="muted small">Chords, in order of appearance</div>
+          <div className="chips">
+            {vocab.length ? vocab.map((c) => <span key={c} className="chip">{c}</span>) : <span className="muted">none found</span>}
+          </div>
+        </div>
+        <div>
+          <div className="muted small">Ran on</div>
+          <div>{result.backend === 'webgpu' ? 'GPU (WebGPU)' : result.backend === 'wasm' ? 'CPU (WebAssembly)' : 'Not split (full mix)'}</div>
+          <div className="muted small">
+            split {result.timings.separation.toFixed(0)} s · notes {result.timings.melody.toFixed(0)} s
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Chord timeline</h2>
+        <div className="timeline">
+          {chords.segments.map((s, i) => (
+            <div
+              key={i}
+              className={`seg ${s.root < 0 ? 'nc' : ''}`}
+              style={{ flexGrow: s.end - s.start, opacity: s.root < 0 ? 1 : 0.55 + 0.45 * s.confidence }}
+              title={`${fmtTime(clip.offset + s.start)}–${fmtTime(clip.offset + s.end)} · ${s.name}`}
+            >
+              {s.end - s.start > 0.6 ? s.name : ''}
+            </div>
+          ))}
+        </div>
+        <div className="axis">
+          <span>{fmtTime(clip.offset)}</span>
+          <span>{fmtTime(clip.offset + clip.duration)}</span>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Notes</h2>
+        <PianoRoll
+          duration={clip.duration}
+          offset={clip.offset}
+          vocal={result.vocalMelody}
+          topLine={result.instrumentalTopLine}
+          chords={chords.segments}
+          flats={flats}
+        />
+        <div className="legend">
+          <span className="sw vocal" /> Vocal melody <span className="sw top" /> Instrumental top line (synth lead / chord tops)
+        </div>
+        {vocalsQuiet && (
+          <p className="muted small">The vocal stem is very quiet in this clip, so the instrumental top line is probably the hook to follow.</p>
+        )}
+        <h3>Vocal melody</h3>
+        <NoteText notes={result.vocalMelody} flats={flats} offset={clip.offset} />
+        <h3>Instrumental top line</h3>
+        <NoteText notes={result.instrumentalTopLine} flats={flats} offset={clip.offset} />
+      </section>
+
+      <section className="card">
+        <h2>Stems</h2>
+        <p className="muted small">Listen to these to judge how clean the split was. Bad separation means bad notes downstream.</p>
+        <div className="stems">
+          <StemRow name="original clip" url={stemUrls.mix} level={1} />
+          {STEM_NAMES.map((n) => (
+            <StemRow key={n} name={n} url={stemUrls[n]} level={result.stemLevels[n]} />
+          ))}
+        </div>
+        <p>
+          <a href={jsonUrl} download="musictabify-analysis.json">
+            Download results as JSON
+          </a>
+        </p>
+      </section>
+    </>
+  );
+}
+
+function StemRow({ name, url, level }: { name: string; url: string; level: number }) {
+  return (
+    <div className="stem">
+      <span className="name">{name}</span>
+      <span className="level" title="relative loudness">
+        <span style={{ width: `${Math.round(level * 100)}%` }} />
+      </span>
+      <audio controls preload="none" src={url} />
+      <a href={url} download={`${name.replace(/\s+/g, '-')}.wav`}>
+        wav
+      </a>
+    </div>
+  );
+}
+
+/** Notes as text, one line per phrase (a gap of more than 0.6 s starts a new phrase). */
+function NoteText({ notes, flats, offset }: { notes: MelodyNote[]; flats: boolean; offset: number }) {
+  if (notes.length === 0) return <p className="muted">No notes found.</p>;
+  const phrases: MelodyNote[][] = [];
+  for (const n of notes) {
+    const last = phrases[phrases.length - 1];
+    if (last && n.start - last[last.length - 1].end < 0.6) last.push(n);
+    else phrases.push([n]);
+  }
+  return (
+    <div className="phrases">
+      {phrases.map((p, i) => (
+        <div key={i} className="phrase">
+          <span className="muted time">{fmtTime(offset + p[0].start)}</span>
+          {p.map((n, j) => (
+            <span key={j} className="note" title={`${fmtTime(offset + n.start)} · ${(n.end - n.start).toFixed(2)} s`}>
+              {midiToName(n.midi, flats)}
+            </span>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function fmtTime(s: number): string {
+  const m = Math.floor(s / 60);
+  const sec = s - m * 60;
+  return `${m}:${sec.toFixed(1).padStart(4, '0')}`;
+}
