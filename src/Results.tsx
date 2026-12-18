@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AnalysisResult } from './pipeline/analyze';
+import { rhythmFor, type AnalysisResult } from './pipeline/analyze';
+import { suggestStrum } from './guitar/chart';
 import { chordVocabulary } from './pipeline/chords';
 import { keyName, midiToName, usesFlats } from './pipeline/music';
 import { STEM_NAMES } from './pipeline/protocol';
@@ -15,7 +16,7 @@ function resultKey(r: AnalysisResult): number {
   if (!resultIds.has(r)) resultIds.set(r, nextResultId++);
   return resultIds.get(r)!;
 }
-import { NotePlayer, type Mix, type PlayParts } from './player';
+import { NotePlayer, type Mix, type PlayParts, type Sound } from './player';
 
 const BACKEND_LABELS: Record<string, string> = {
   webgpu: 'GPU (fast mode)',
@@ -64,6 +65,11 @@ export function Results({ result }: { result: AnalysisResult }) {
   const [parts, setParts] = useState<PlayParts>({ vocal: true, top: !vocalsHaveNotes(result), chords: true });
   const [speed, setSpeed] = useState(1);
   const [volume, setVolume] = useState(0.8);
+  const [sound, setSound] = useState<Sound>('synth');
+
+  // Beat grid (worked out from the stems for results saved before beat detection existed) and the strum to suggest.
+  const rhythm = useMemo(() => rhythmFor(result), [result]);
+  const strum = useMemo(() => suggestStrum(rhythm?.feel), [rhythm]);
 
   useEffect(() => {
     // Built lazily on first Play (browsers only allow sound after a click); thrown away when the result changes.
@@ -98,6 +104,7 @@ export function Results({ result }: { result: AnalysisResult }) {
       playerRef.current = new NotePlayer(stemUrls.mix, result.vocalMelody, result.instrumentalTopLine, chords.segments);
       playerRef.current.setMix(mix);
       playerRef.current.setVolume(volume);
+      playerRef.current.setSound(sound, { rhythm, pattern: strum.pattern });
     }
     return playerRef.current;
   }
@@ -114,7 +121,7 @@ export function Results({ result }: { result: AnalysisResult }) {
   }
 
   /** Settings that change what's scheduled restart playback from the current spot. */
-  function restartIfPlaying(opts: { speed?: number; parts?: PlayParts }) {
+  function restartIfPlaying(opts: { speed?: number; parts?: PlayParts } = {}) {
     const p = playerRef.current?.position();
     if (p != null) playFrom(p, opts);
   }
@@ -187,6 +194,26 @@ export function Results({ result }: { result: AnalysisResult }) {
             </label>
           ))}
         </div>
+        <div className="seg-ctl" role="group" aria-label="Sound">
+          {(
+            [
+              ['synth', 'Synth sound'],
+              ['guitar', 'Guitar sound'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              className={sound === k ? 'on' : ''}
+              onClick={() => {
+                setSound(k);
+                playerRef.current?.setSound(k, { rhythm, pattern: strum.pattern });
+                restartIfPlaying();
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <label className="inline">
           Speed
           <select
@@ -226,7 +253,15 @@ export function Results({ result }: { result: AnalysisResult }) {
         </p>
       </section>
 
-      <Guitar key={resultKey(result)} result={result} flats={flats} preferVocal={vocalsHaveNotes(result)} />
+      <Guitar
+        key={resultKey(result)}
+        result={result}
+        flats={flats}
+        preferVocal={vocalsHaveNotes(result)}
+        rhythm={rhythm}
+        strum={strum}
+        playhead={playhead}
+      />
 
       <section className="card">
         <h2>Chord timeline</h2>

@@ -3,8 +3,21 @@
 
 import type { ChordQuality, ChordSegment } from './pipeline/chords';
 import type { MelodyNote } from './pipeline/melody';
+import type { Rhythm } from './pipeline/rhythm';
+import { timedChords } from './guitar/chart';
+import { STANDARD_TUNING } from './guitar/fretboard';
+import { voicingsFor } from './guitar/voicings';
+import { pluck } from './guitarSound';
 
 export type Mix = 'notes' | 'both' | 'original';
+
+export type Sound = 'synth' | 'guitar';
+
+/** How to strum chords in guitar mode: the beat grid and an 8th-note pattern ('D', 'U' or ''). */
+export interface StrumPlan {
+  rhythm: Rhythm | null;
+  pattern: string[];
+}
 
 export interface PlayParts {
   vocal: boolean;
@@ -39,6 +52,8 @@ export class NotePlayer {
   private from = 0;
   private speed = 1;
   private mix: Mix = 'both';
+  private sound: Sound = 'synth';
+  private strum: StrumPlan = { rhythm: null, pattern: ['D', '', '', '', 'D', '', '', ''] };
   playing = false;
   /** True while play() waits for the original to start, so the position doesn't read as stopped. */
   private starting = false;
@@ -76,6 +91,12 @@ export class NotePlayer {
     this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
   }
 
+  /** Takes effect on the next play(). */
+  setSound(sound: Sound, strum?: StrumPlan) {
+    this.sound = sound;
+    if (strum) this.strum = strum;
+  }
+
   setMix(mix: Mix) {
     this.mix = mix;
     this.applyMix();
@@ -108,9 +129,13 @@ export class NotePlayer {
     this.t0 = this.ctx.currentTime + 0.05;
     this.starting = false;
     this.playing = true;
-    if (parts.vocal) for (const n of this.vocal) this.scheduleNote(n, 'vocal');
-    if (parts.top) for (const n of this.top) this.scheduleNote(n, 'top');
-    if (parts.chords) for (const c of this.chords) this.scheduleChord(c);
+    const note = this.sound === 'guitar' ? this.schedulePluckedNote : this.scheduleNote;
+    if (parts.vocal) for (const n of this.vocal) note.call(this, n, 'vocal');
+    if (parts.top) for (const n of this.top) note.call(this, n, 'top');
+    if (parts.chords) {
+      if (this.sound === 'guitar') this.scheduleStrums();
+      else for (const c of this.chords) this.scheduleChord(c);
+    }
   }
 
   stop() {
@@ -163,6 +188,64 @@ export class NotePlayer {
     const bass = 40 + ((c.root - 4 + 12) % 12);
     for (const m of notes) this.tone(hz(m), start, end, { type: 'sawtooth', peak: 0.035, attack: 0.06, release: 0.2, cutoff: 900 });
     this.tone(hz(bass), start, end, { type: 'triangle', peak: 0.12, attack: 0.02, release: 0.15, cutoff: 600 });
+  }
+
+  private schedulePluckedNote(n: MelodyNote, kind: 'vocal' | 'top') {
+    if (n.start < this.from) return; // a pluck only makes sense from its attack
+    const peak = (kind === 'vocal' ? 0.5 : 0.35) * (0.6 + 0.4 * Math.min(1, n.amplitude * 2));
+    this.pluckAt(n.midi, this.when(n.start), this.when(n.end), peak);
+  }
+
+  /** Chords as strummed guitar chords, following the suggested strum on the beat grid. */
+  private scheduleStrums() {
+    const chords = timedChords(this.chords);
+    const events: { t: number; dir: string }[] = [];
+    const r = this.strum.rhythm;
+    const end = Math.max(0, ...chords.map((c) => c.end));
+    if (r) {
+      const eighth = r.beat / 2;
+      // Pattern position 0 is the "1" of a bar.
+      const barStart = r.firstBeat + r.downbeat * r.beat;
+      const k0 = Math.ceil((Math.max(this.from, 0) - barStart) / eighth);
+      for (let k = k0; barStart + k * eighth < end; k++) {
+        const dir = this.strum.pattern[((k % 8) + 8) % 8];
+        if (dir) events.push({ t: barStart + k * eighth, dir });
+      }
+    } else {
+      for (let t = 0; t < end; t += 2) if (t >= this.from) events.push({ t, dir: 'D' });
+    }
+    // Also strike each chord where it starts, in case it lands between pattern hits.
+    for (const c of chords) if (c.start >= this.from && !events.some((e) => Math.abs(e.t - c.start) < 0.25)) events.push({ t: c.start, dir: 'D' });
+    events.sort((a, b) => a.t - b.t);
+
+    events.forEach((e, i) => {
+      const chord = chords.find((c) => e.t >= c.start - 0.05 && e.t < c.end);
+      if (!chord || e.t < this.from) return;
+      const v = voicingsFor(chord.root, chord.quality, 0)[0];
+      if (!v) return;
+      const until = Math.min(events[i + 1]?.t ?? chord.end, chord.end, e.t + 2.5);
+      let strings = v.frets.map((f, s) => (f < 0 ? -1 : STANDARD_TUNING[s] + f)).filter((m) => m > 0);
+      if (e.dir === 'U') strings = strings.slice(-4).reverse(); // up strums catch the top strings first
+      strings.forEach((m, j) => this.pluckAt(m, this.when(e.t + j * 0.012), this.when(until), e.dir === 'U' ? 0.07 : 0.09));
+    });
+  }
+
+  private pluckAt(midi: number, start: number, end: number, peak: number) {
+    if (end - start < 0.02) end = start + 0.02;
+    const { buffer, rate } = pluck(this.ctx, midi);
+    const src = new AudioBufferSourceNode(this.ctx, { buffer, playbackRate: rate });
+    const env = new GainNode(this.ctx, { gain: peak });
+    src.connect(env).connect(this.notesBus);
+    // Damp the string when the note ends, like lifting a finger.
+    env.gain.setValueAtTime(peak, end);
+    env.gain.linearRampToValueAtTime(0, end + 0.06);
+    src.start(start);
+    src.stop(end + 0.08);
+    src.onended = () => {
+      src.disconnect();
+      env.disconnect();
+    };
+    this.voices.push(src);
   }
 
   private tone(

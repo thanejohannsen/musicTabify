@@ -1,16 +1,31 @@
-import { useEffect, useMemo, useState } from 'react';
-import { rhythmFor, type AnalysisResult } from './pipeline/analyze';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AnalysisResult } from './pipeline/analyze';
 import type { Rhythm } from './pipeline/rhythm';
-import { beatsLabel, chartBars, findBarLoop, renderBarTab, suggestStrum, timedChords, type TimedChord } from './guitar/chart';
+import { chartBars, renderBarTab, type Strum, timedChords, type TimedChord } from './guitar/chart';
 import { pitchClassName } from './pipeline/music';
-import { fretMelody, renderTab } from './guitar/fretboard';
+import { fretMelody, renderTabBlocks, type TabBlock } from './guitar/fretboard';
 import { rankCapos, voicingsFor, type Voicing } from './guitar/voicings';
 import { chordChanges, findLoop, romanNumeral, type ProgressionChord } from './guitar/summary';
 
 const QUALITY_SUFFIX: Record<string, string> = { maj: '', min: 'm', '7': '7', maj7: 'maj7', m7: 'm7', sus2: 'sus2', sus4: 'sus4', dim: 'dim' };
 
 /** "Play it on guitar": chord loop, chord shapes (with a capo suggestion) and melody tab. */
-export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult; flats: boolean; preferVocal: boolean }) {
+export function Guitar({
+  result,
+  flats,
+  preferVocal,
+  rhythm,
+  strum,
+  playhead,
+}: {
+  result: AnalysisResult;
+  flats: boolean;
+  preferVocal: boolean;
+  rhythm: Rhythm | null;
+  strum: Strum;
+  /** Current playback position in clip seconds, or null when stopped. */
+  playhead: number | null;
+}) {
   const { chords } = result;
   const changes = useMemo(() => chordChanges(chords.segments), [chords]);
   const loop = useMemo(() => findLoop(changes), [changes]);
@@ -21,21 +36,10 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
   const [line, setLine] = useState<'vocal' | 'top'>(preferVocal ? 'vocal' : 'top');
   const [copied, setCopied] = useState(false);
   const [view, setView] = useState<'bars' | 'phrases'>('bars');
-  const [tempo, setTempo] = useState<0.5 | 1 | 2>(1);
-  const [shift, setShift] = useState(0);
   const narrow = useNarrow();
 
-  // Beat grid, with the player's corrections (half / double time, moving the bar line).
-  const detected = useMemo(() => rhythmFor(result), [result]);
-  const rhythm = useMemo<Rhythm | null>(() => {
-    if (!detected) return null;
-    const beat = detected.beat / tempo;
-    return { ...detected, bpm: Math.round(detected.bpm * tempo * 10) / 10, beat, downbeat: (((detected.downbeat + shift) % 4) + 4) % 4 };
-  }, [detected, tempo, shift]);
   const timed = useMemo(() => timedChords(chords.segments), [chords]);
   const bars = useMemo(() => (rhythm ? chartBars(timed, rhythm, result.clip.duration) : []), [timed, rhythm, result.clip.duration]);
-  const barLoop = useMemo(() => findBarLoop(bars), [bars]);
-  const strum = useMemo(() => suggestStrum(detected?.feel), [detected]);
 
   const unique = useMemo(() => [...new Map(changes.map((c) => [c.name, c])).values()], [changes]);
   const melody = line === 'vocal' ? result.vocalMelody : result.instrumentalTopLine;
@@ -48,9 +52,11 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [tab, bars, rhythm, narrow, capo, flats],
   );
-  const phraseText = useMemo(() => renderTab(tab), [tab]);
+  const phraseBlocks = useMemo(() => renderTabBlocks(tab), [tab]);
   const showBars = view === 'bars' && barTab != null;
-  const tabText = showBars ? barTab.blocks : phraseText;
+  const blocks: TabBlock[] = showBars ? barTab.blocks : phraseBlocks;
+  const tabText = blocks.map((b) => b.text);
+  const active = playhead == null ? -1 : blocks.findIndex((b) => playhead >= b.start - 0.05 && playhead < b.end);
   const shifted = tab.filter((n) => n.octaveShifted).length;
 
   if (changes.length === 0 && melody.length === 0) return null;
@@ -105,74 +111,29 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
         </div>
       )}
 
-      {rhythm && barLoop && (
-        <div className="looper">
-          <h3>Looper chart</h3>
-          <div className="looper-meta">
-            <span>
-              <strong>{rhythm.bpm} BPM</strong>, 4/4
-              {detected && detected.confidence < 0.25 && <span className="muted small"> (tempo guess, not certain)</span>}
-            </span>
-            <span className="looper-fix">
-              <button className="secondary small-btn" onClick={() => setTempo(tempo === 1 ? 0.5 : 1)} title="If the count feels twice as fast as the song">
-                {tempo === 0.5 ? 'Normal tempo' : 'Half tempo'}
-              </button>
-              <button className="secondary small-btn" onClick={() => setTempo(tempo === 1 ? 2 : 1)} title="If the count feels twice as slow as the song">
-                {tempo === 2 ? 'Normal tempo' : 'Double tempo'}
-              </button>
-              <button className="secondary small-btn" onClick={() => setShift(shift - 1)} title="Move every bar line one beat earlier">
-                ◀ Bar line
-              </button>
-              <button className="secondary small-btn" onClick={() => setShift(shift + 1)} title="Move every bar line one beat later">
-                Bar line ▶
-              </button>
-            </span>
+      {changes.length > 0 && (
+        <div className="strum">
+          <div className="small">
+            <strong>Suggested strum:</strong> {strum.name}
+            {rhythm && <span className="muted"> (about {Math.round(rhythm.bpm)} BPM)</span>}
           </div>
-          <div className="loop-strip">
-            {barLoop.runs.map((run, i) => (
-              <div key={i} className={`loop-block${run.chord ? '' : ' empty'}`} style={{ flexGrow: run.beats }}>
-                <strong>{run.chord?.name ?? 'no chord'}</strong>
-                {run.chord && capo > 0 && <span className="muted small">shape {shapeOf(run.chord)}</span>}
-                <span className="small">{beatsLabel(run.beats)}</span>
-              </div>
-            ))}
-          </div>
-          <p className="small">
-            {barLoop.repeats >= 1.5 ? (
-              <>
-                Record <strong>{barLoop.length} bar{barLoop.length > 1 ? 's' : ''}</strong> ({barLoop.length * 4} beats, about{' '}
-                {(barLoop.length * 4 * rhythm.beat).toFixed(1)} s) on the looper, then it repeats. Count in "1, 2, 3, 4" and start on the 1.
-                In this clip the loop starts at bar {bars[barLoop.start].number} ({formatTime(result.clip.offset + Math.max(0, bars[barLoop.start].start))}).
-              </>
-            ) : (
-              <>
-                No repeat found inside this clip, so this is the whole clip: {barLoop.length} bars, about{' '}
-                {(barLoop.length * 4 * rhythm.beat).toFixed(1)} s. A longer clip of the same section usually shows the loop.
-              </>
-            )}
-          </p>
-          <div className="strum">
-            <div className="small">
-              <strong>Strum: {strum.name}</strong> <span className="muted">(a suggestion)</span>
-            </div>
-            <table className="strum-grid">
-              <tbody>
-                <tr className="muted">
-                  {['1', '&', '2', '&', '3', '&', '4', '&'].map((c, i) => (
-                    <td key={i}>{c}</td>
-                  ))}
-                </tr>
-                <tr>
-                  {strum.pattern.map((p, i) => (
-                    <td key={i} className={p ? 'hit' : 'miss'}>
-                      {p === 'D' ? '↓' : p === 'U' ? '↑' : '·'}
-                    </td>
-                  ))}
-                </tr>
-              </tbody>
-            </table>
-            <div className="muted small">{strum.tip} Same pattern every bar; when a bar has two chords, change on beat 3.</div>
-          </div>
+          <table className="strum-grid">
+            <tbody>
+              <tr className="muted">
+                {['1', '&', '2', '&', '3', '&', '4', '&'].map((c, i) => (
+                  <td key={i}>{c}</td>
+                ))}
+              </tr>
+              <tr>
+                {strum.pattern.map((p, i) => (
+                  <td key={i} className={p ? 'hit' : 'miss'}>
+                    {p === 'D' ? '↓' : p === 'U' ? '↑' : '·'}
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+          <div className="muted small">{strum.tip} ↓ is a down strum, ↑ is an up strum. Repeat it every bar.</div>
         </div>
       )}
 
@@ -221,17 +182,8 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
             {shifted > 0 && ` ${shifted} note${shifted > 1 ? 's were' : ' was'} moved an octave to fit on the guitar.`}
           </p>
           <div className="tab">
-            {tabText.map((block, i) => (
-              <pre key={i}>
-                {showBars
-                  ? block.split('\n').map((l, j) => (
-                      <span key={j} className={['tab-bar', 'tab-chords', 'tab-count'][j] ?? undefined}>
-                        {l}
-                        {'\n'}
-                      </span>
-                    ))
-                  : block}
-              </pre>
+            {blocks.map((block, i) => (
+              <TabPre key={i} block={block} bars={showBars} time={i === active ? playhead : null} />
             ))}
           </div>
         </>
@@ -240,9 +192,35 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
   );
 }
 
-function formatTime(t: number): string {
-  const m = Math.floor(t / 60);
-  return `${m}:${(t - m * 60).toFixed(1).padStart(4, '0')}`;
+/** One block of tab, with a moving line over the strings while that part plays. */
+function TabPre({ block, bars, time }: { block: TabBlock; bars: boolean; time: number | null }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const playing = time != null;
+  useEffect(() => {
+    // Bring the block being played into view (only scrolls if it's off screen).
+    // Only while the tab is on screen, so it doesn't pull you away from another part of the page.
+    const box = ref.current?.parentElement?.getBoundingClientRect();
+    if (playing && box && box.bottom > 0 && box.top < window.innerHeight) ref.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [playing]);
+  const lines = block.text.split('\n');
+  return (
+    <pre ref={ref} className={playing ? 'playing' : undefined}>
+      {bars
+        ? lines.map((l, j) => (
+            <span key={j} className={['tab-bar', 'tab-chords', 'tab-count'][j] ?? undefined}>
+              {l}
+              {'\n'}
+            </span>
+          ))
+        : block.text}
+      {playing && (
+        <span
+          className="tab-playhead"
+          style={{ left: `${block.column(time) + 0.5}ch`, top: `${block.firstStringLine * 1.35}em`, height: `${6 * 1.35}em` }}
+        />
+      )}
+    </pre>
+  );
 }
 
 /** True on phone-width screens, where one bar per tab line fits better. */

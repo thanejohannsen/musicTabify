@@ -2,7 +2,7 @@
 
 import type { ChordSegment } from '../pipeline/chords';
 import type { Rhythm } from '../pipeline/rhythm';
-import { STRING_NAMES, type TabNote } from './fretboard';
+import { STRING_NAMES, type TabBlock, type TabNote } from './fretboard';
 
 export interface TimedChord {
   root: number;
@@ -78,71 +78,6 @@ export function chartBars(chords: TimedChord[], r: Rhythm, duration: number): Ba
   return bars;
 }
 
-const half = (c: TimedChord | null) => c?.name ?? '';
-
-export interface BarLoop {
-  /** Index into bars where the loop starts. */
-  start: number;
-  /** Loop length in bars. */
-  length: number;
-  /** How many times it plays in the clip. */
-  repeats: number;
-  /** The loop as runs of one chord, in beats. */
-  runs: { chord: TimedChord | null; beats: number }[];
-}
-
-/** The shortest repeating block of bars (prefers 1, 2, 4, 8, 16 bars, as dance music is built that way). */
-export function findBarLoop(bars: Bar[]): BarLoop | null {
-  if (bars.length === 0) return null;
-  const n = bars.length;
-  const same = (a: Bar, b: Bar) => half(a.halves[0]) === half(b.halves[0]) && half(a.halves[1]) === half(b.halves[1]);
-  const lengths = [1, 2, 4, 8, 16, 3, 6, 12];
-  // Ignore an opening bar with no chord (count-in or a pickup).
-  const from = bars[0].halves.every((h) => !h) ? 1 : 0;
-  let length = n - from;
-  for (const L of lengths) {
-    if (from + 2 * L > n + Math.floor(L / 2)) continue; // need to hear it (almost) twice
-    let match = 0;
-    let total = 0;
-    for (let i = from + L; i < n; i++) {
-      total++;
-      if (same(bars[i], bars[i - L])) match++;
-    }
-    if (total > 0 && match / total >= 0.75) {
-      length = L;
-      break;
-    }
-  }
-  length = Math.max(1, length);
-  // Start the loop on a bar where the chord changes, so the recording starts at the top of the progression.
-  let start = from;
-  for (let i = from; i < Math.min(n, from + length); i++) {
-    const prev = bars[i - 1];
-    if (!prev || half(prev.halves[1]) !== half(bars[i].halves[0])) {
-      start = i;
-      break;
-    }
-  }
-  if (start + length > n) start = from;
-  const runs: BarLoop['runs'] = [];
-  for (let i = start; i < start + length && i < n; i++) {
-    for (const h of bars[i].halves) {
-      const last = runs[runs.length - 1];
-      if (last && half(last.chord) === half(h)) last.beats += 2;
-      else runs.push({ chord: h, beats: 2 });
-    }
-  }
-  return { start, length, repeats: Math.round(((n - from) / length) * 10) / 10, runs };
-}
-
-export function beatsLabel(beats: number): string {
-  if (beats % BEATS_PER_BAR === 0) {
-    const b = beats / BEATS_PER_BAR;
-    return `${b} bar${b > 1 ? 's' : ''}`;
-  }
-  return `${beats} beats`;
-}
-
 export interface Strum {
   name: string;
   /** One entry per 8th note: 'D', 'U' or '' (miss the strings). */
@@ -154,23 +89,23 @@ export interface Strum {
 export function suggestStrum(feel: Rhythm['feel'] | undefined): Strum {
   if (feel && feel.offBeat > 1.6 * feel.onBeat && feel.offBeat > 0.2) {
     return {
-      name: 'Off-beat chops (house piano / organ stabs)',
+      name: 'Off-beat chops',
       pattern: ['', 'D', '', 'D', '', 'D', '', 'D'],
-      tip: 'Short, muted chops on every "&". Let go of the chord pressure right after each one so it stays tight against the kick.',
+      tip: 'Short chops on the "&" between beats, like a house piano. Ease off the chord right after each one.',
     };
   }
   // Pads swell in rather than attack, so there's little onset energy on any 8th.
   if (feel && Math.max(feel.onBeat, feel.offBeat) < 0.2) {
     return {
-      name: 'Let it ring (pads)',
+      name: 'Let it ring',
       pattern: ['D', '', '', '', 'D', '', '', ''],
-      tip: 'The chords here are long pads, so one strum on beats 1 and 3 and let them ring is closest. Fingerpicking works too.',
+      tip: 'The chords are long pads, so strum once on beats 1 and 3 and let it ring.',
     };
   }
   return {
-    name: 'Steady 8ths',
+    name: 'Down, down-up, up-down-up',
     pattern: ['D', '', 'D', 'U', '', 'U', 'D', 'U'],
-    tip: 'An all-purpose pop strum. Keep your hand moving down and up on every 8th and only hit the strings where marked.',
+    tip: 'Keep your hand moving down and up the whole time and only hit the strings where there\'s an arrow.',
   };
 }
 
@@ -184,7 +119,7 @@ export interface BarTabOptions {
  * Melody tab on a 16th-note grid, bars marked with "|", chord names above and beat counts under them, so you
  * can see which notes go over which chord. Each 16th note is two characters wide.
  */
-export function renderBarTab(tab: TabNote[], bars: Bar[], r: Rhythm, opts: BarTabOptions = {}): { blocks: string[]; dropped: number } {
+export function renderBarTab(tab: TabNote[], bars: Bar[], r: Rhythm, opts: BarTabOptions = {}): { blocks: TabBlock[]; dropped: number } {
   const perLine = opts.barsPerLine ?? 2;
   const label = opts.chordLabel ?? ((c: TimedChord) => c.name);
   if (bars.length === 0) return { blocks: [], dropped: 0 };
@@ -208,7 +143,7 @@ export function renderBarTab(tab: TabNote[], bars: Bar[], r: Rhythm, opts: BarTa
 
   const CELL = 2;
   const PREFIX = 2; // "e|"
-  const blocks: string[] = [];
+  const blocks: TabBlock[] = [];
   let lastChord = '';
   for (let b0 = 0; b0 < bars.length; b0 += perLine) {
     const lineBars = bars.slice(b0, b0 + perLine);
@@ -255,7 +190,17 @@ export function renderBarTab(tab: TabNote[], bars: Bar[], r: Rhythm, opts: BarTa
       });
     });
     const head = `bar ${lineBars[0].number}${lineBars.length > 1 ? `-${lineBars[lineBars.length - 1].number}` : ''}`;
-    blocks.push([head, chordRow.join('').trimEnd(), countRow.join('').trimEnd(), ...strings.map((r) => r.join(''))].join('\n'));
+    blocks.push({
+      text: [head, chordRow.join('').trimEnd(), countRow.join('').trimEnd(), ...strings.map((r) => r.join(''))].join('\n'),
+      start: lineBars[0].start,
+      end: lineBars[lineBars.length - 1].end,
+      firstStringLine: 3,
+      column: (t) => {
+        const j = Math.max(0, Math.min(lineBars.length - 1, Math.floor((t - lineBars[0].start) / (16 * slot))));
+        const inBar = Math.max(0, Math.min(16, (t - lineBars[j].start) / slot));
+        return PREFIX + j * (16 * CELL + 1) + inBar * CELL;
+      },
+    });
   }
   return { blocks, dropped };
 }

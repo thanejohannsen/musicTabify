@@ -110,20 +110,54 @@ export function fretMelody(notes: { start: number; end: number; midi: number }[]
   return out;
 }
 
+/** A block of tab text plus where in it each moment of the clip falls, for a moving playhead. */
+export interface TabBlock {
+  text: string;
+  start: number;
+  end: number;
+  /** Line (from 0) of the high e string, and how many string lines follow. */
+  firstStringLine: number;
+  /** Character column for a clip time inside [start, end]. */
+  column: (t: number) => number;
+}
+
+/** Column for time t from (time, column) anchors, by straight-line interpolation. */
+export function interpolateColumn(anchors: { t: number; col: number }[], t: number): number {
+  if (t <= anchors[0].t) return anchors[0].col;
+  for (let i = 1; i < anchors.length; i++) {
+    const a = anchors[i - 1];
+    const b = anchors[i];
+    if (t <= b.t) return a.col + ((t - a.t) / Math.max(1e-6, b.t - a.t)) * (b.col - a.col);
+  }
+  return anchors[anchors.length - 1].col;
+}
+
 /**
  * Render tab as text, one line group per phrase. Spacing follows timing loosely: one dash per ~0.15 s of gap.
  */
-export function renderTab(tab: TabNote[], opts: { phraseGap?: number; maxWidth?: number } = {}): string[] {
+export function renderTabBlocks(tab: TabNote[], opts: { phraseGap?: number; maxWidth?: number } = {}): TabBlock[] {
   const phraseGap = opts.phraseGap ?? 0.6;
   const maxWidth = opts.maxWidth ?? 64;
-  const blocks: string[] = [];
+  const blocks: TabBlock[] = [];
   let lines: string[] = [];
   let width = 0;
+  let anchors: { t: number; col: number }[] = [];
+  let last: TabNote | null = null;
 
   const flush = () => {
-    if (width > 0) blocks.push(lines.map((l, i) => `${STRING_NAMES[5 - i]}|${l}-|`).join('\n'));
+    if (width > 0 && last) {
+      const a = [...anchors, { t: last.end, col: width + 2 }];
+      blocks.push({
+        text: lines.map((l, i) => `${STRING_NAMES[5 - i]}|${l}-|`).join('\n'),
+        start: a[0].t,
+        end: last.end,
+        firstStringLine: 0,
+        column: (t) => interpolateColumn(a, t),
+      });
+    }
     lines = ['', '', '', '', '', ''];
     width = 0;
+    anchors = [];
   };
   flush();
 
@@ -137,8 +171,14 @@ export function renderTab(tab: TabNote[], opts: { phraseGap?: number; maxWidth?:
       const stringIndex = 5 - s; // print high e on top
       lines[s] += '-'.repeat(dashes) + (stringIndex === n.string ? label : '-'.repeat(label.length));
     }
+    anchors.push({ t: n.start, col: 2 + width + dashes });
     width += dashes + label.length;
+    last = n;
   });
   flush();
   return blocks;
+}
+
+export function renderTab(tab: TabNote[], opts: { phraseGap?: number; maxWidth?: number } = {}): string[] {
+  return renderTabBlocks(tab, opts).map((b) => b.text);
 }
