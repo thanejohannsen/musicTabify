@@ -10,7 +10,7 @@ import { PianoRoll } from './PianoRoll';
 import { Recorder } from './Recorder';
 
 const STAGES: { id: Stage; label: string }[] = [
-  { id: 'download', label: 'Download separation model (first time only, ~170 MB)' },
+  { id: 'download', label: 'Download separation model (first time only, ~130 MB)' },
   { id: 'load', label: 'Load model' },
   { id: 'separate', label: 'Split into vocals / bass / other / drums' },
   { id: 'resample', label: 'Prepare stems for analysis' },
@@ -22,10 +22,31 @@ type Status = 'idle' | 'decoding' | 'ready' | 'running' | 'done' | 'error';
 
 /** iPhones and iPads (iPadOS reports itself as a Mac, so also check for touch). */
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1);
+const IS_MOBILE = IS_IOS || /Android|Mobile/i.test(navigator.userAgent);
 const RUNNING_FLAG = 'musictabify-split-running';
+const LOWMEM_FLAG = 'musictabify-needs-low-memory';
 // If the flag survived, the tab was killed mid-split (out of memory) and the page reloaded.
 const CRASHED_LAST_TIME = sessionStorage.getItem(RUNNING_FLAG) === '1';
 sessionStorage.removeItem(RUNNING_FLAG);
+if (CRASHED_LAST_TIME) localStorage.setItem(LOWMEM_FLAG, '1');
+
+type MemoryMode = 'auto' | 'low' | 'fast';
+const BACKEND_LABELS: Record<string, string> = {
+  webgpu: 'GPU (fast mode)',
+  'webgpu-lowmem': 'GPU (low-memory mode)',
+  wasm: 'CPU (WebAssembly)',
+  'none (not split)': 'Not split (full mix)',
+};
+/** Chrome reports approximate RAM in GB (capped at 8); Safari and Firefox report nothing. */
+const DEVICE_MEMORY_GB = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
+
+/** Decide low-memory mode automatically: phones/tablets, small-RAM devices, or anything that crashed before. */
+function autoLowMemory(): { low: boolean; reason: string } {
+  if (localStorage.getItem(LOWMEM_FLAG) === '1') return { low: true, reason: 'a previous run ran out of memory on this device' };
+  if (IS_MOBILE) return { low: true, reason: 'this is a phone or tablet' };
+  if (DEVICE_MEMORY_GB !== undefined && DEVICE_MEMORY_GB <= 4) return { low: true, reason: `this device reports ${DEVICE_MEMORY_GB} GB of memory` };
+  return { low: false, reason: 'this looks like a computer with enough memory' };
+}
 
 export default function App() {
   const analyzer = useMemo(() => new Analyzer(), []);
@@ -34,12 +55,14 @@ export default function App() {
   const [fileDuration, setFileDuration] = useState<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [length, setLength] = useState(30);
-  const [forceCpu, setForceCpu] = useState(false);
+  const [memoryMode, setMemoryMode] = useState<MemoryMode>('auto');
+  const auto = autoLowMemory();
+  const lowMemory = memoryMode === 'auto' ? auto.low : memoryMode === 'low';
   const [status, setStatus] = useState<Status>('idle');
   const [progress, setProgress] = useState<Partial<Record<Stage, ProgressEvent>>>({});
   const [error, setError] = useState<string | null>(
     CRASHED_LAST_TIME
-      ? 'The last analysis ran out of memory and the page reloaded. Splitting a song needs more memory than this device gives a browser tab. Try it on a computer, or use "Analyze without splitting".'
+      ? 'The last analysis ran out of memory and the page reloaded. This device will use low-memory mode from now on (slower, but much lighter). Press Analyze to try again.'
       : null,
   );
   const [result, setResult] = useState<AnalysisResult | null>(null);
@@ -103,7 +126,8 @@ export default function App() {
       if (isSilent(clip)) throw new Error('That part of the file is silent. Pick a different start point.');
       addLog(`Analysing ${clip.duration.toFixed(1)} s starting at ${clip.offset.toFixed(1)} s`);
       if (!skipSeparation) sessionStorage.setItem(RUNNING_FLAG, '1');
-      const r = await analyzer.analyze(clip, { forceCpu, skipSeparation }, (p) => setProgress((prev) => ({ ...prev, [p.stage]: p })), addLog);
+      addLog(`Memory mode: ${lowMemory ? 'low' : 'fast'}${memoryMode === 'auto' ? ` (auto: ${auto.reason})` : ' (manual)'}`);
+      const r = await analyzer.analyze(clip, { lowMemory, skipSeparation }, (p) => setProgress((prev) => ({ ...prev, [p.stage]: p })), addLog);
       // Mark earlier stages complete even if they were skipped (e.g. cached model).
       setProgress((prev) => {
         const next = { ...prev };
@@ -194,23 +218,34 @@ export default function App() {
             Length (s)
             <input type="number" min={5} max={60} value={length} onChange={(e) => setLength(Math.min(60, Number(e.target.value)))} />
           </label>
-          <label className="check">
-            <input type="checkbox" checked={forceCpu} onChange={(e) => setForceCpu(e.target.checked)} />
-            Use CPU instead of GPU (slower; try if GPU fails)
-          </label>
-          <button className="secondary" disabled={status === 'running' || status === 'decoding'} onClick={() => run(true)}
-            title="Skip stem separation and analyse the full mix. Faster, but much less accurate.">
-            Analyze without splitting
-          </button>
           <button disabled={status === 'running' || status === 'decoding'} onClick={() => run()}>
             {status === 'running' ? `Working… ${elapsed}s` : 'Analyze'}
           </button>
-          {IS_IOS && (
-            <p className="muted small full">
-              Heads-up: on iPhone and iPad, splitting usually runs out of memory and reloads the page. A computer works best for
-              now; "Analyze without splitting" works here but is rougher.
-            </p>
-          )}
+          <p className="muted small full">
+            {lowMemory
+              ? 'Low-memory mode: the splitting model loads in small pieces. Slower (a few minutes on a phone), but it shouldn’t crash.'
+              : 'Fast mode: the whole splitting model loads at once.'}
+            {memoryMode === 'auto' && ` Chosen automatically because ${auto.reason}.`}
+          </p>
+          <details className="advanced full">
+            <summary>Advanced</summary>
+            <label>
+              Memory mode
+              <select value={memoryMode} onChange={(e) => setMemoryMode(e.target.value as MemoryMode)}>
+                <option value="auto">Automatic ({auto.low ? 'low-memory' : 'fast'})</option>
+                <option value="low">Low-memory (slower, for phones)</option>
+                <option value="fast">Fast (needs plenty of memory)</option>
+              </select>
+            </label>
+            <button
+              className="secondary"
+              disabled={status === 'running' || status === 'decoding'}
+              onClick={() => run(true)}
+              title="Skip stem separation and analyse the full mix. Faster, but much less accurate."
+            >
+              Analyze without splitting (rough, no download)
+            </button>
+          </details>
         </section>
       )}
 
@@ -253,7 +288,7 @@ function Results({ result }: { result: AnalysisResult }) {
   const { chords, clip } = result;
   const flats = usesFlats(chords.key);
   const vocab = chordVocabulary(chords.segments);
-  const split = result.backend === 'webgpu' || result.backend === 'wasm';
+  const split = !result.backend.startsWith('none');
   const vocalsQuiet = split && result.stemLevels.vocals < 0.15;
 
   const stemUrls = useMemo(() => {
@@ -296,7 +331,7 @@ function Results({ result }: { result: AnalysisResult }) {
         </div>
         <div>
           <div className="muted small">Ran on</div>
-          <div>{result.backend === 'webgpu' ? 'GPU (WebGPU)' : result.backend === 'wasm' ? 'CPU (WebAssembly)' : 'Not split (full mix)'}</div>
+          <div>{BACKEND_LABELS[result.backend] ?? result.backend}</div>
           <div className="muted small">
             split {result.timings.separation.toFixed(0)} s · notes {result.timings.melody.toFixed(0)} s
           </div>

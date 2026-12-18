@@ -12,8 +12,8 @@ export type WorkerRequest = {
   type: 'separate';
   left: Float32Array;
   right: Float32Array;
-  /** Force the CPU (WebAssembly) backend instead of WebGPU. */
-  forceCpu: boolean;
+  /** Load the model one small piece at a time (slower, much less memory). */
+  lowMemory: boolean;
 };
 
 export type WorkerResponse =

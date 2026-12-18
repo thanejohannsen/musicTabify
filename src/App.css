@@ -64,3 +64,11 @@ button.stop { background: var(--text); color: #0b0d12; }
 .meter > span { position: absolute; left: 0; top: 0; height: 100%; background: #4cc38a; transition: width 0.05s; }
 .meter > span.progress { height: 2px; top: auto; bottom: 0; background: #ff5c6c; }
 .controls .full { flex-basis: 100%; margin: 0; }
+.advanced { margin-top: 4px; }
+.advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.advanced[open] { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.advanced[open] summary { flex-basis: 100%; }
+.advanced label { display: flex; flex-direction: column; font-size: 13px; color: var(--muted); gap: 4px; }
+.advanced label.check { flex-direction: row; align-items: center; gap: 8px; }
+.advanced select { background: #0f1115; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.advanced button { margin-left: 0; }

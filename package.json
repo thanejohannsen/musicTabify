@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test:synth": "tsx scripts/synth-test.ts"
+    "test:synth": "tsx scripts/synth-test.ts",
+    "predev": "node scripts/copy-ort.mjs",
+    "prebuild": "node scripts/copy-ort.mjs"
   },
   "dependencies": {
     "@spotify/basic-pitch": "^1.0.1",

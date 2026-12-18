@@ -88,7 +88,7 @@ export class Analyzer {
     return this.basicPitch;
   }
 
-  private separate(clip: Clip, forceCpu: boolean, onProgress: (e: ProgressEvent) => void, onLog: (m: string) => void) {
+  private separate(clip: Clip, lowMemory: boolean, onProgress: (e: ProgressEvent) => void, onLog: (m: string) => void) {
     const worker = this.getWorker();
     return new Promise<Extract<WorkerResponse, { type: 'result' }>>((resolve, reject) => {
       worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
@@ -102,7 +102,7 @@ export class Analyzer {
       // Send copies so the clip stays playable on the main thread.
       const left = clip.left.slice();
       const right = clip.right.slice();
-      const req: WorkerRequest = { type: 'separate', left, right, forceCpu };
+      const req: WorkerRequest = { type: 'separate', left, right, lowMemory };
       worker.postMessage(req, [left.buffer, right.buffer]);
     });
   }
@@ -123,13 +123,13 @@ export class Analyzer {
 
   async analyze(
     clip: Clip,
-    opts: { forceCpu: boolean; skipSeparation?: boolean },
+    opts: { lowMemory?: boolean; skipSeparation?: boolean },
     onProgress: (e: ProgressEvent) => void,
     onLog: (m: string) => void = () => {},
   ): Promise<AnalysisResult> {
     const timings: Record<string, number> = {};
     let t = performance.now();
-    const sep = opts.skipSeparation ? this.fakeSeparation(clip) : await this.separate(clip, opts.forceCpu, onProgress, onLog);
+    const sep = opts.skipSeparation ? this.fakeSeparation(clip) : await this.separate(clip, opts.lowMemory ?? false, onProgress, onLog);
     timings.separation = sep.seconds;
     timings.separationTotal = (performance.now() - t) / 1000;
 
