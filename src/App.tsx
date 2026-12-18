@@ -7,6 +7,7 @@ import { STEM_NAMES } from './pipeline/protocol';
 import { encodeWav } from './pipeline/wav';
 import type { MelodyNote } from './pipeline/melody';
 import { PianoRoll } from './PianoRoll';
+import { Recorder } from './Recorder';
 
 const STAGES: { id: Stage; label: string }[] = [
   { id: 'download', label: 'Download separation model (first time only, ~170 MB)' },
@@ -153,6 +154,15 @@ export default function App() {
           </div>
         )}
       </section>
+
+      <Recorder
+        disabled={status === 'running' || status === 'decoding'}
+        onRecorded={(f) => {
+          addLog(`Recorded ${(f.size / 1024).toFixed(0)} KB (${f.type})`);
+          pickFile(f);
+        }}
+        onError={(m) => setError(m)}
+      />
 
       {file && fileDuration != null && (
         <section className="card controls">
