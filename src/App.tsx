@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
-import { Analyzer, decodeClip, type AnalysisResult, type Clip, type ProgressEvent, type Stage } from './pipeline/analyze';
+import { Analyzer, clipFrom, decodeFile, isSilent, type AnalysisResult, type Clip, type ProgressEvent, type Stage } from './pipeline/analyze';
 import { chordVocabulary } from './pipeline/chords';
 import { keyName, midiToName, usesFlats } from './pipeline/music';
 import { STEM_NAMES } from './pipeline/protocol';
@@ -22,6 +22,7 @@ type Status = 'idle' | 'decoding' | 'ready' | 'running' | 'done' | 'error';
 export default function App() {
   const analyzer = useMemo(() => new Analyzer(), []);
   const [file, setFile] = useState<File | null>(null);
+  const [decoded, setDecoded] = useState<AudioBuffer | null>(null);
   const [fileDuration, setFileDuration] = useState<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [length, setLength] = useState(30);
@@ -59,27 +60,35 @@ export default function App() {
     setProgress({});
     setStatus('decoding');
     try {
-      const probe = await decodeClip(f, 0, 0.1);
-      setFileDuration(probe.fileDuration);
+      const buf = await decodeFile(f);
+      setDecoded(buf);
+      setFileDuration(buf.duration);
       setOffset(0);
-      setLength(Math.min(30, Math.floor(probe.fileDuration)) || 30);
+      setLength(Math.min(30, Math.floor(buf.duration)) || 30);
       setStatus('ready');
-      addLog(`Loaded ${f.name} (${probe.fileDuration.toFixed(1)} s)`);
+      addLog(`Loaded ${f.name} (${f.type || 'unknown type'}, ${buf.duration.toFixed(1)} s)`);
+      if (isSilent(clipFrom(buf, 0, buf.duration))) {
+        setError(
+          "This file's audio is silent. If it's a screen recording, the app you recorded may block audio capture (Apple Music does this). Try recording from another app, or play the song out loud and record it.",
+        );
+      }
     } catch (e) {
+      setDecoded(null);
       setStatus('error');
-      setError(`Couldn't read that file as audio: ${(e as Error).message}`);
+      setError((e as Error).message);
     }
   }
 
   async function run(skipSeparation = false) {
-    if (!file) return;
+    if (!file || !decoded) return;
     setStatus('running');
     setError(null);
     setResult(null);
     setProgress({});
     setStartedAt(Date.now());
     try {
-      const clip: Clip = await decodeClip(file, offset, length);
+      const clip: Clip = clipFrom(decoded, offset, length);
+      if (isSilent(clip)) throw new Error('That part of the file is silent. Pick a different start point.');
       addLog(`Analysing ${clip.duration.toFixed(1)} s starting at ${clip.offset.toFixed(1)} s`);
       const r = await analyzer.analyze(clip, { forceCpu, skipSeparation }, (p) => setProgress((prev) => ({ ...prev, [p.stage]: p })), addLog);
       // Mark earlier stages complete even if they were skipped (e.g. cached model).
@@ -127,7 +136,7 @@ export default function App() {
         <input
           ref={inputRef}
           type="file"
-          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac"
+          accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.mp4,.mov"
           hidden
           onChange={(e) => e.target.files?.[0] && pickFile(e.target.files[0])}
         />
@@ -140,7 +149,7 @@ export default function App() {
         ) : (
           <div>
             <strong>Drop an audio clip here</strong>
-            <div className="muted small">or click to choose (MP3, WAV, M4A…). Nothing is uploaded; it all runs in this tab.</div>
+            <div className="muted small">or click to choose. Audio files (MP3, M4A, WAV…) or videos with sound (MP4, MOV, like an iPhone screen recording). Nothing is uploaded; it all runs in this tab.</div>
           </div>
         )}
       </section>

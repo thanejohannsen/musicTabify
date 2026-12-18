@@ -39,11 +39,25 @@ export interface AnalysisResult {
   timings: Record<string, number>;
 }
 
-/** Decode an audio file and cut out the part to analyse, resampled to 44.1 kHz stereo. */
-export async function decodeClip(file: Blob, offset: number, maxDuration: number): Promise<Clip> {
+/**
+ * Decode any audio or video file the browser understands (MP3, WAV, M4A, AAC, FLAC, OGG, and the audio track
+ * of MP4 / MOV videos such as iPhone screen recordings) into a 44.1 kHz buffer.
+ */
+export async function decodeFile(file: Blob): Promise<AudioBuffer> {
   const bytes = await file.arrayBuffer();
   const ctx = new OfflineAudioContext(2, 1, ANALYSIS_SAMPLE_RATE);
-  const buf = await ctx.decodeAudioData(bytes);
+  try {
+    return await ctx.decodeAudioData(bytes);
+  } catch {
+    throw new Error(
+      "Couldn't find any audio in that file. Audio files (MP3, M4A, WAV…) and videos with sound (MP4, MOV) both work; " +
+        'if this is a video, check that it actually has sound.',
+    );
+  }
+}
+
+/** Cut the part to analyse out of a decoded file. */
+export function clipFrom(buf: AudioBuffer, offset: number, maxDuration: number): Clip {
   const fileDuration = buf.duration;
   const start = Math.max(0, Math.min(offset, Math.max(0, fileDuration - 1)));
   const s0 = Math.floor(start * buf.sampleRate);
@@ -51,6 +65,13 @@ export async function decodeClip(file: Blob, offset: number, maxDuration: number
   const left = buf.getChannelData(0).slice(s0, s1);
   const right = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice(s0, s1);
   return { left, right, sampleRate: buf.sampleRate, offset: start, duration: (s1 - s0) / buf.sampleRate, fileDuration };
+}
+
+/** True if a clip is effectively silent (e.g. a screen recording of an app that blocks audio capture). */
+export function isSilent(clip: Clip): boolean {
+  let peak = 0;
+  for (let i = 0; i < clip.left.length; i++) peak = Math.max(peak, Math.abs(clip.left[i]), Math.abs(clip.right[i]));
+  return peak < 1e-3;
 }
 
 export class Analyzer {
