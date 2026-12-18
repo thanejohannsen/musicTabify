@@ -25,6 +25,40 @@ jobs:
             exit 0
           fi
           modal deploy server/modal_app.py 2>&1 | tee deploy.log
-          url=$(grep -oE 'https://[a-z0-9-]+--musictabify-splitter-web[a-z0-9-]*\.modal\.run' deploy.log | head -1)
+          url=$(grep -oE 'https://[a-z0-9-]+--musictabify-splitter-web[a-z0-9.-]*\.modal\.run' deploy.log | head -1)
           echo "Splitter URL: $url"
           echo "Splitter URL: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "SPLITTER_URL=$url" >> "$GITHUB_ENV"
+      - name: Smoke test (real model, 10 s clip)
+        if: env.SPLITTER_URL != ''
+        run: |
+          pip install numpy soundfile
+          python - <<'PY'
+          import io, os, time, base64, json, urllib.request
+          import numpy as np, soundfile as sf
+          url = os.environ["SPLITTER_URL"]
+          sr = 44100; t = np.arange(10 * sr) / sr
+          voice = 0.2 * np.sin(2 * np.pi * 440 * t) * (np.sin(2 * np.pi * 2 * t) > 0)
+          chords = 0.1 * sum(np.sign(np.sin(2 * np.pi * f * t)) for f in (220, 277.18, 329.63))
+          kick = 0.5 * np.sin(2 * np.pi * 55 * t) * np.exp(-((t % 0.5) * 20))
+          mix = np.stack([voice + chords + kick] * 2, axis=1).astype(np.float32)
+          buf = io.BytesIO(); sf.write(buf, mix, sr, format="WAV", subtype="PCM_16")
+          for attempt in range(30):
+              try:
+                  print("health:", urllib.request.urlopen(url + "/", timeout=60).read().decode()); break
+              except Exception as e:
+                  print("waiting:", e); time.sleep(10)
+          boundary = "musictabify"
+          body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"clip.wav\"\r\n"
+                  f"Content-Type: audio/wav\r\n\r\n").encode() + buf.getvalue() + f"\r\n--{boundary}--\r\n".encode()
+          req = urllib.request.Request(url + "/separate", data=body, method="POST", headers={
+              "Content-Type": f"multipart/form-data; boundary={boundary}", "Origin": "https://thanejohannsen.github.io"})
+          t0 = time.time()
+          with urllib.request.urlopen(req, timeout=600) as r:
+              cors = r.headers.get("access-control-allow-origin")
+              d = json.loads(r.read())
+          sizes = {k: len(base64.b64decode(v)) for k, v in d["stems"].items()}
+          print(f"split in {d['seconds']}s (round trip {time.time() - t0:.1f}s), CORS={cors}, mp3 bytes={sizes}")
+          assert set(sizes) == {"drums", "bass", "other", "vocals"} and all(v > 1000 for v in sizes.values())
+          assert cors == "https://thanejohannsen.github.io"
+          PY
