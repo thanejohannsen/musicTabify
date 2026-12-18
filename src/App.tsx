@@ -303,14 +303,17 @@ export default function App() {
         </section>
       )}
 
-      <Recorder
-        disabled={status === 'running' || status === 'decoding'}
-        onRecorded={(f) => {
-          addLog(`Recorded ${(f.size / 1024).toFixed(0)} KB (${f.type})`);
-          pickFile(f);
-        }}
-        onError={(m) => setError(m)}
-      />
+      {/* Only offered before a file is loaded; "New recording" brings it back. */}
+      {!file && !result && (
+        <Recorder
+          disabled={status === 'running' || status === 'decoding'}
+          onRecorded={(f) => {
+            addLog(`Recorded ${(f.size / 1024).toFixed(0)} KB (${f.type})`);
+            pickFile(f);
+          }}
+          onError={(m) => setError(m)}
+        />
+      )}
 
       {file && fileDuration != null && (
         <section className="card controls">
