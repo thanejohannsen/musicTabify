@@ -5,6 +5,8 @@ import { detectChords, type ChordAnalysis } from './chords';
 import { melodyPitchClasses, toMonophonic, transcribePolyphonic, BASIC_PITCH_SAMPLE_RATE, type MelodyNote } from './melody';
 import { resample, rms, toMono } from './dsp';
 import { serverSeparate } from './server';
+import { analyzeRhythm, type Rhythm } from './rhythm';
+import { timedChords } from '../guitar/chart';
 import { STEM_NAMES, type Stem, type StemName, type WorkerRequest, type WorkerResponse } from './protocol';
 
 export const ANALYSIS_SAMPLE_RATE = 44100;
@@ -19,7 +21,7 @@ export interface Clip {
   fileDuration: number;
 }
 
-export type Stage = 'decode' | 'download' | 'load' | 'separate' | 'resample' | 'melody' | 'chords';
+export type Stage = 'decode' | 'download' | 'load' | 'separate' | 'resample' | 'melody' | 'chords' | 'rhythm';
 
 export interface ProgressEvent {
   stage: Stage;
@@ -36,6 +38,8 @@ export interface AnalysisResult {
   /** Highest notes of the instrumental: useful when the hook is a synth lead, not a voice. */
   instrumentalTopLine: MelodyNote[];
   chords: ChordAnalysis;
+  /** Tempo, beats and bar lines. Missing on results saved before beat detection existed (see rhythmFor). */
+  rhythm?: Rhythm | null;
   backend: string;
   timings: Record<string, number>;
 }
@@ -168,6 +172,13 @@ export class Analyzer {
     onProgress({ stage: 'chords', value: 1 });
     timings.chords = (performance.now() - t) / 1000;
 
+    t = performance.now();
+    onProgress({ stage: 'rhythm', value: 0 });
+    await new Promise((r) => setTimeout(r, 0));
+    const rhythm = rhythmFromMono(sep.mono22k.drums, sep.mono22k.other, chords, opts.skipSeparation ? sep.mono22k.other : undefined);
+    onProgress({ stage: 'rhythm', value: 1 });
+    timings.rhythm = (performance.now() - t) / 1000;
+
     return {
       clip,
       stems: sep.stems,
@@ -175,8 +186,25 @@ export class Analyzer {
       vocalMelody,
       instrumentalTopLine,
       chords,
+      rhythm,
       backend: sep.backend,
       timings,
     };
   }
+}
+
+function rhythmFromMono(drums: Float32Array, other: Float32Array, chords: ChordAnalysis, mix?: Float32Array): Rhythm | null {
+  const changes = timedChords(chords.segments).map((c) => c.start);
+  return analyzeRhythm(drums, other, BASIC_PITCH_SAMPLE_RATE, changes, mix);
+}
+
+/** Rhythm for a result, working it out from the stems for results saved before beat detection was added. */
+export function rhythmFor(result: AnalysisResult): Rhythm | null {
+  if (result.rhythm !== undefined) return result.rhythm;
+  const sr = result.clip.sampleRate;
+  const mono = (s: Stem) => resample(toMono(s.left, s.right), sr, BASIC_PITCH_SAMPLE_RATE);
+  const split = !result.backend.startsWith('none');
+  const other = mono(result.stems.other);
+  const drums = split ? mono(result.stems.drums) : new Float32Array(other.length);
+  return rhythmFromMono(drums, other, result.chords, split ? undefined : other);
 }

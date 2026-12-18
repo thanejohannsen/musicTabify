@@ -15,6 +15,7 @@ const DEVICE_STAGES: { id: Stage; label: string }[] = [
   { id: 'resample', label: 'Prepare stems for analysis' },
   { id: 'melody', label: 'Transcribe melody notes' },
   { id: 'chords', label: 'Detect chords and key' },
+  { id: 'rhythm', label: 'Find the beat and bars' },
 ];
 const SERVER_STAGES: { id: Stage; label: string }[] = [
   { id: 'download', label: 'Connect to the splitting server (can take a minute if it was asleep)' },
@@ -23,6 +24,7 @@ const SERVER_STAGES: { id: Stage; label: string }[] = [
   { id: 'resample', label: 'Download and prepare stems' },
   { id: 'melody', label: 'Transcribe melody notes' },
   { id: 'chords', label: 'Detect chords and key' },
+  { id: 'rhythm', label: 'Find the beat and bars' },
 ];
 
 type Status = 'idle' | 'decoding' | 'ready' | 'running' | 'done' | 'error';

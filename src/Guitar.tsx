@@ -1,5 +1,7 @@
-import { useMemo, useState } from 'react';
-import type { AnalysisResult } from './pipeline/analyze';
+import { useEffect, useMemo, useState } from 'react';
+import { rhythmFor, type AnalysisResult } from './pipeline/analyze';
+import type { Rhythm } from './pipeline/rhythm';
+import { beatsLabel, chartBars, findBarLoop, renderBarTab, suggestStrum, timedChords, type TimedChord } from './guitar/chart';
 import { pitchClassName } from './pipeline/music';
 import { fretMelody, renderTab } from './guitar/fretboard';
 import { rankCapos, voicingsFor, type Voicing } from './guitar/voicings';
@@ -18,11 +20,37 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
   const [capo, setCapo] = useState<number>(suggested);
   const [line, setLine] = useState<'vocal' | 'top'>(preferVocal ? 'vocal' : 'top');
   const [copied, setCopied] = useState(false);
+  const [view, setView] = useState<'bars' | 'phrases'>('bars');
+  const [tempo, setTempo] = useState<0.5 | 1 | 2>(1);
+  const [shift, setShift] = useState(0);
+  const narrow = useNarrow();
+
+  // Beat grid, with the player's corrections (half / double time, moving the bar line).
+  const detected = useMemo(() => rhythmFor(result), [result]);
+  const rhythm = useMemo<Rhythm | null>(() => {
+    if (!detected) return null;
+    const beat = detected.beat / tempo;
+    return { ...detected, bpm: Math.round(detected.bpm * tempo * 10) / 10, beat, downbeat: (((detected.downbeat + shift) % 4) + 4) % 4 };
+  }, [detected, tempo, shift]);
+  const timed = useMemo(() => timedChords(chords.segments), [chords]);
+  const bars = useMemo(() => (rhythm ? chartBars(timed, rhythm, result.clip.duration) : []), [timed, rhythm, result.clip.duration]);
+  const barLoop = useMemo(() => findBarLoop(bars), [bars]);
+  const strum = useMemo(() => suggestStrum(detected?.feel), [detected]);
 
   const unique = useMemo(() => [...new Map(changes.map((c) => [c.name, c])).values()], [changes]);
   const melody = line === 'vocal' ? result.vocalMelody : result.instrumentalTopLine;
   const tab = useMemo(() => fretMelody(melody, { capo }), [melody, capo]);
-  const tabText = useMemo(() => renderTab(tab), [tab]);
+  const shapeOf = (c: { root: number; quality: string }) => `${pitchClassName((c.root - capo + 12) % 12, flats)}${QUALITY_SUFFIX[c.quality]}`;
+  const chordLabel = (c: TimedChord) => (capo ? `${c.name} (${shapeOf(c)})` : c.name);
+  const barTab = useMemo(
+    () => (rhythm && bars.length ? renderBarTab(tab, bars, rhythm, { barsPerLine: narrow ? 1 : 2, chordLabel }) : null),
+    // chordLabel only depends on capo and flats
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tab, bars, rhythm, narrow, capo, flats],
+  );
+  const phraseText = useMemo(() => renderTab(tab), [tab]);
+  const showBars = view === 'bars' && barTab != null;
+  const tabText = showBars ? barTab.blocks : phraseText;
   const shifted = tab.filter((n) => n.octaveShifted).length;
 
   if (changes.length === 0 && melody.length === 0) return null;
@@ -77,6 +105,77 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
         </div>
       )}
 
+      {rhythm && barLoop && (
+        <div className="looper">
+          <h3>Looper chart</h3>
+          <div className="looper-meta">
+            <span>
+              <strong>{rhythm.bpm} BPM</strong>, 4/4
+              {detected && detected.confidence < 0.25 && <span className="muted small"> (tempo guess, not certain)</span>}
+            </span>
+            <span className="looper-fix">
+              <button className="secondary small-btn" onClick={() => setTempo(tempo === 1 ? 0.5 : 1)} title="If the count feels twice as fast as the song">
+                {tempo === 0.5 ? 'Normal tempo' : 'Half tempo'}
+              </button>
+              <button className="secondary small-btn" onClick={() => setTempo(tempo === 1 ? 2 : 1)} title="If the count feels twice as slow as the song">
+                {tempo === 2 ? 'Normal tempo' : 'Double tempo'}
+              </button>
+              <button className="secondary small-btn" onClick={() => setShift(shift - 1)} title="Move every bar line one beat earlier">
+                ◀ Bar line
+              </button>
+              <button className="secondary small-btn" onClick={() => setShift(shift + 1)} title="Move every bar line one beat later">
+                Bar line ▶
+              </button>
+            </span>
+          </div>
+          <div className="loop-strip">
+            {barLoop.runs.map((run, i) => (
+              <div key={i} className={`loop-block${run.chord ? '' : ' empty'}`} style={{ flexGrow: run.beats }}>
+                <strong>{run.chord?.name ?? 'no chord'}</strong>
+                {run.chord && capo > 0 && <span className="muted small">shape {shapeOf(run.chord)}</span>}
+                <span className="small">{beatsLabel(run.beats)}</span>
+              </div>
+            ))}
+          </div>
+          <p className="small">
+            {barLoop.repeats >= 1.5 ? (
+              <>
+                Record <strong>{barLoop.length} bar{barLoop.length > 1 ? 's' : ''}</strong> ({barLoop.length * 4} beats, about{' '}
+                {(barLoop.length * 4 * rhythm.beat).toFixed(1)} s) on the looper, then it repeats. Count in "1, 2, 3, 4" and start on the 1.
+                In this clip the loop starts at bar {bars[barLoop.start].number} ({formatTime(result.clip.offset + Math.max(0, bars[barLoop.start].start))}).
+              </>
+            ) : (
+              <>
+                No repeat found inside this clip, so this is the whole clip: {barLoop.length} bars, about{' '}
+                {(barLoop.length * 4 * rhythm.beat).toFixed(1)} s. A longer clip of the same section usually shows the loop.
+              </>
+            )}
+          </p>
+          <div className="strum">
+            <div className="small">
+              <strong>Strum: {strum.name}</strong> <span className="muted">(a suggestion)</span>
+            </div>
+            <table className="strum-grid">
+              <tbody>
+                <tr className="muted">
+                  {['1', '&', '2', '&', '3', '&', '4', '&'].map((c, i) => (
+                    <td key={i}>{c}</td>
+                  ))}
+                </tr>
+                <tr>
+                  {strum.pattern.map((p, i) => (
+                    <td key={i} className={p ? 'hit' : 'miss'}>
+                      {p === 'D' ? '↓' : p === 'U' ? '↑' : '·'}
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+            <div className="muted small">{strum.tip} Same pattern every bar; when a bar has two chords, change on beat 3.</div>
+          </div>
+        </div>
+      )}
+
       {melody.length > 0 && (
         <>
           <div className="tab-head">
@@ -89,11 +188,22 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
                 Synth / top line
               </button>
             </div>
+            {barTab && (
+              <div className="seg-toggle">
+                <button className={view === 'bars' ? 'on' : ''} onClick={() => setView('bars')}>
+                  Bars + chords
+                </button>
+                <button className={view === 'phrases' ? 'on' : ''} onClick={() => setView('phrases')}>
+                  Phrases
+                </button>
+              </div>
+            )}
             <button
               className="secondary small-btn"
               onClick={async () => {
-                const header = capo ? `Capo ${capo}\n\n` : '';
-                await navigator.clipboard.writeText(header + tabText.join('\n\n'));
+                const header = [capo ? `Capo ${capo}` : '', showBars && rhythm ? `${rhythm.bpm} BPM, 4/4` : ''].filter(Boolean).join(', ');
+                const head = header ? header + '\n\n' : '';
+                await navigator.clipboard.writeText(head + tabText.join('\n\n'));
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1500);
               }}
@@ -102,19 +212,49 @@ export function Guitar({ result, flats, preferVocal }: { result: AnalysisResult;
             </button>
           </div>
           <p className="muted small">
-            Top line is the high e string. Each block is one phrase; dashes roughly follow the timing. Frets are picked to keep your hand
-            in one area of the neck.
+            Top line is the high e string.{' '}
+            {showBars
+              ? 'Each line is a bar or two: chord names sit where the chord starts, and the count under them is 1 & 2 & 3 & 4 & (each dash pair is a 16th note).'
+              : 'Each block is one phrase; dashes roughly follow the timing.'}{' '}
+            Frets are picked to keep your hand in one area of the neck.
+            {showBars && barTab.dropped > 0 && ` ${barTab.dropped} very fast note${barTab.dropped > 1 ? 's' : ''} didn't fit the 16th grid and ${barTab.dropped > 1 ? 'were' : 'was'} left out.`}
             {shifted > 0 && ` ${shifted} note${shifted > 1 ? 's were' : ' was'} moved an octave to fit on the guitar.`}
           </p>
           <div className="tab">
             {tabText.map((block, i) => (
-              <pre key={i}>{block}</pre>
+              <pre key={i}>
+                {showBars
+                  ? block.split('\n').map((l, j) => (
+                      <span key={j} className={['tab-bar', 'tab-chords', 'tab-count'][j] ?? undefined}>
+                        {l}
+                        {'\n'}
+                      </span>
+                    ))
+                  : block}
+              </pre>
             ))}
           </div>
         </>
       )}
     </section>
   );
+}
+
+function formatTime(t: number): string {
+  const m = Math.floor(t / 60);
+  return `${m}:${(t - m * 60).toFixed(1).padStart(4, '0')}`;
+}
+
+/** True on phone-width screens, where one bar per tab line fits better. */
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 600px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 600px)');
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return narrow;
 }
 
 function ChordCard({ chord, capo, flats }: { chord: ProgressionChord; capo: number; flats: boolean }) {
