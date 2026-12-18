@@ -6,12 +6,21 @@ import { Results, fmtTime } from './Results';
 import { SavedList } from './SavedList';
 import { canShareFile, downloadFile, extractAudio, fmtBytes, isVideoFile } from './media';
 import { loadSave, saveResult, type SaveMeta } from './saves';
+import { SPLITTER_URL } from './pipeline/server';
 
-const STAGES: { id: Stage; label: string }[] = [
+const DEVICE_STAGES: { id: Stage; label: string }[] = [
   { id: 'download', label: 'Download separation model (first time only, ~130 MB)' },
   { id: 'load', label: 'Load model' },
   { id: 'separate', label: 'Split into vocals / bass / other / drums' },
   { id: 'resample', label: 'Prepare stems for analysis' },
+  { id: 'melody', label: 'Transcribe melody notes' },
+  { id: 'chords', label: 'Detect chords and key' },
+];
+const SERVER_STAGES: { id: Stage; label: string }[] = [
+  { id: 'download', label: 'Connect to the splitting server (can take a minute if it was asleep)' },
+  { id: 'load', label: 'Upload clip' },
+  { id: 'separate', label: 'Split into vocals / bass / other / drums on the server' },
+  { id: 'resample', label: 'Download and prepare stems' },
   { id: 'melody', label: 'Transcribe melody notes' },
   { id: 'chords', label: 'Detect chords and key' },
 ];
@@ -28,16 +37,23 @@ const CRASHED_LAST_TIME = sessionStorage.getItem(RUNNING_FLAG) === '1';
 sessionStorage.removeItem(RUNNING_FLAG);
 if (CRASHED_LAST_TIME) localStorage.setItem(LOWMEM_FLAG, '1');
 
-type MemoryMode = 'auto' | 'low' | 'fast';
+/** Where the song gets split: on a server, or on this device (fast = whole model, low = piece by piece). */
+type SplitMode = 'server' | 'fast' | 'low';
+type SplitChoice = 'auto' | SplitMode;
+const SPLIT_LABELS: Record<SplitMode, string> = {
+  server: 'Splitting on the server: your clip is uploaded, split, and sent back. Works on any phone, about 1–2 minutes.',
+  low: 'Splitting on this device in low-memory mode: the model loads in small pieces. Slower, but lighter.',
+  fast: 'Splitting on this device in fast mode: the whole model loads at once.',
+};
 /** Chrome reports approximate RAM in GB (capped at 8); Safari and Firefox report nothing. */
 const DEVICE_MEMORY_GB = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
 
-/** Decide low-memory mode automatically: phones/tablets, small-RAM devices, or anything that crashed before. */
-function autoLowMemory(): { low: boolean; reason: string } {
-  if (localStorage.getItem(LOWMEM_FLAG) === '1') return { low: true, reason: 'a previous run ran out of memory on this device' };
-  if (IS_MOBILE) return { low: true, reason: 'this is a phone or tablet' };
-  if (DEVICE_MEMORY_GB !== undefined && DEVICE_MEMORY_GB <= 4) return { low: true, reason: `this device reports ${DEVICE_MEMORY_GB} GB of memory` };
-  return { low: false, reason: 'this looks like a computer with enough memory' };
+/** Pick where to split automatically. Phones can't hold the model, so they use the server when it's set up. */
+function autoSplitMode(): { mode: SplitMode; reason: string } {
+  if (IS_MOBILE) return SPLITTER_URL ? { mode: 'server', reason: 'this is a phone or tablet' } : { mode: 'low', reason: 'this is a phone or tablet' };
+  if (localStorage.getItem(LOWMEM_FLAG) === '1') return { mode: 'low', reason: 'a previous run ran out of memory on this device' };
+  if (DEVICE_MEMORY_GB !== undefined && DEVICE_MEMORY_GB <= 4) return { mode: 'low', reason: `this device reports ${DEVICE_MEMORY_GB} GB of memory` };
+  return { mode: 'fast', reason: 'this looks like a computer with enough memory' };
 }
 
 export default function App() {
@@ -47,14 +63,18 @@ export default function App() {
   const [fileDuration, setFileDuration] = useState<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [length, setLength] = useState(30);
-  const [memoryMode, setMemoryMode] = useState<MemoryMode>('auto');
-  const auto = autoLowMemory();
-  const lowMemory = memoryMode === 'auto' ? auto.low : memoryMode === 'low';
+  const [splitChoice, setSplitChoice] = useState<SplitChoice>('auto');
+  const auto = autoSplitMode();
+  const splitMode: SplitMode = splitChoice === 'auto' ? auto.mode : splitChoice;
+  const [runMode, setRunMode] = useState<SplitMode>(splitMode);
+  const STAGES = runMode === 'server' ? SERVER_STAGES : DEVICE_STAGES;
   const [status, setStatus] = useState<Status>('idle');
   const [progress, setProgress] = useState<Partial<Record<Stage, ProgressEvent>>>({});
   const [error, setError] = useState<string | null>(
     CRASHED_LAST_TIME
-      ? 'The last analysis ran out of memory and the page reloaded. This device will use low-memory mode from now on (slower, but much lighter). Press Analyze to try again.'
+      ? IS_MOBILE && SPLITTER_URL
+        ? 'The last analysis ran out of memory and the page reloaded. On this device, songs are now split on the server instead. Press Analyze to try again.'
+        : 'The last analysis ran out of memory and the page reloaded. This device will use low-memory mode from now on (slower, but much lighter). Press Analyze to try again.'
       : null,
   );
   const [result, setResult] = useState<AnalysisResult | null>(null);
@@ -127,9 +147,10 @@ export default function App() {
       const clip: Clip = clipFrom(decoded, offset, length);
       if (isSilent(clip)) throw new Error('That part of the file is silent. Pick a different start point.');
       addLog(`Analysing ${clip.duration.toFixed(1)} s starting at ${clip.offset.toFixed(1)} s`);
-      if (!skipSeparation) sessionStorage.setItem(RUNNING_FLAG, '1');
-      addLog(`Memory mode: ${lowMemory ? 'low' : 'fast'}${memoryMode === 'auto' ? ` (auto: ${auto.reason})` : ' (manual)'}`);
-      const r = await analyzer.analyze(clip, { lowMemory, skipSeparation }, (p) => setProgress((prev) => ({ ...prev, [p.stage]: p })), addLog);
+      setRunMode(splitMode);
+      if (!skipSeparation && splitMode !== 'server') sessionStorage.setItem(RUNNING_FLAG, '1');
+      addLog(`Split mode: ${splitMode}${splitChoice === 'auto' ? ` (auto: ${auto.reason})` : ' (manual)'}`);
+      const r = await analyzer.analyze(clip, { lowMemory: splitMode === 'low', useServer: splitMode === 'server', skipSeparation }, (p) => setProgress((prev) => ({ ...prev, [p.stage]: p })), addLog);
       // Mark earlier stages complete even if they were skipped (e.g. cached model).
       setProgress((prev) => {
         const next = { ...prev };
@@ -311,19 +332,18 @@ export default function App() {
             {status === 'running' ? `Working… ${elapsed}s` : 'Analyze'}
           </button>
           <p className="muted small full">
-            {lowMemory
-              ? 'Low-memory mode: the splitting model loads in small pieces. Slower (a few minutes on a phone), but it shouldn’t crash.'
-              : 'Fast mode: the whole splitting model loads at once.'}
-            {memoryMode === 'auto' && ` Chosen automatically because ${auto.reason}.`}
+            {SPLIT_LABELS[splitMode]}
+            {splitChoice === 'auto' && ` Chosen automatically because ${auto.reason}.`}
           </p>
           <details className="advanced full">
             <summary>Advanced</summary>
             <label>
-              Memory mode
-              <select value={memoryMode} onChange={(e) => setMemoryMode(e.target.value as MemoryMode)}>
-                <option value="auto">Automatic ({auto.low ? 'low-memory' : 'fast'})</option>
-                <option value="low">Low-memory (slower, for phones)</option>
-                <option value="fast">Fast (needs plenty of memory)</option>
+              Where to split
+              <select value={splitChoice} onChange={(e) => setSplitChoice(e.target.value as SplitChoice)}>
+                <option value="auto">Automatic ({auto.mode === 'server' ? 'server' : auto.mode === 'low' ? 'this device, low-memory' : 'this device, fast'})</option>
+                {SPLITTER_URL && <option value="server">On the server (best for phones)</option>}
+                <option value="fast">On this device, fast (needs plenty of memory)</option>
+                <option value="low">On this device, low-memory (slower)</option>
               </select>
             </label>
             <button

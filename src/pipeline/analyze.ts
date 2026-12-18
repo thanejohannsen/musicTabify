@@ -4,6 +4,7 @@ import { BasicPitch } from '@spotify/basic-pitch';
 import { detectChords, type ChordAnalysis } from './chords';
 import { melodyPitchClasses, toMonophonic, transcribePolyphonic, BASIC_PITCH_SAMPLE_RATE, type MelodyNote } from './melody';
 import { resample, rms, toMono } from './dsp';
+import { serverSeparate } from './server';
 import { STEM_NAMES, type Stem, type StemName, type WorkerRequest, type WorkerResponse } from './protocol';
 
 export const ANALYSIS_SAMPLE_RATE = 44100;
@@ -123,13 +124,17 @@ export class Analyzer {
 
   async analyze(
     clip: Clip,
-    opts: { lowMemory?: boolean; skipSeparation?: boolean },
+    opts: { lowMemory?: boolean; skipSeparation?: boolean; useServer?: boolean },
     onProgress: (e: ProgressEvent) => void,
     onLog: (m: string) => void = () => {},
   ): Promise<AnalysisResult> {
     const timings: Record<string, number> = {};
     let t = performance.now();
-    const sep = opts.skipSeparation ? this.fakeSeparation(clip) : await this.separate(clip, opts.lowMemory ?? false, onProgress, onLog);
+    const sep = opts.skipSeparation
+      ? this.fakeSeparation(clip)
+      : opts.useServer
+        ? await serverSeparate(clip, onProgress, onLog)
+        : await this.separate(clip, opts.lowMemory ?? false, onProgress, onLog);
     timings.separation = sep.seconds;
     timings.separationTotal = (performance.now() - t) / 1000;
 

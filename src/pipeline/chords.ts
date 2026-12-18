@@ -230,6 +230,17 @@ export function detectChords(other: Float32Array, bass: Float32Array, opts: Chor
     const chromaMax = Math.max(...keyChroma, 1e-9);
     for (let i = 0; i < 12; i++) keyChroma[i] += 0.5 * (opts.keyHint[i] / hintMax) * chromaMax;
   }
+  // Chords held longest usually include the home chord, so add each chord's tones (root counted double),
+  // weighted by how long it's held. This settles cases like Db / Ab / Gb, which fit both Db and Ab major.
+  const chordTones = new Array(12).fill(0);
+  for (let f = 0; f < nFrames; f++) {
+    if (path[f] === ncIndex) continue;
+    const tpl = TEMPLATES[path[f]];
+    tpl.def.intervals.forEach((iv, i) => (chordTones[(tpl.root + iv) % 12] += i === 0 ? 2 : 1));
+  }
+  const toneMax = Math.max(...chordTones, 1e-9);
+  const keyMax = Math.max(...keyChroma, 1e-9);
+  for (let i = 0; i < 12; i++) keyChroma[i] += 0.7 * (chordTones[i] / toneMax) * keyMax;
   const key = estimateKey(keyChroma);
   const flats = usesFlats(key);
 

@@ -32,3 +32,10 @@ GitHub Pages can't send the cross-origin isolation headers that multithreaded We
 `public/coi-serviceworker.min.js` adds them with a service worker.
 
 Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`.
+
+## Splitting server (for phones)
+
+Phones can't hold the splitting model in a browser tab, so on phones the clip is split by a small server instead:
+`server/` is a FastAPI app running HTDemucs on a free Hugging Face Docker Space. It's deployed by
+`.github/workflows/deploy-splitter.yml` whenever `server/` changes, using the `HF_TOKEN` repository secret
+(a Hugging Face **write** token). The site finds it through `VITE_SPLITTER_URL`, set in `deploy.yml`.

@@ -12,6 +12,7 @@ const BACKEND_LABELS: Record<string, string> = {
   webgpu: 'GPU (fast mode)',
   'webgpu-lowmem': 'GPU (low-memory mode)',
   wasm: 'CPU (WebAssembly)',
+  server: 'Splitting server',
   'none (not split)': 'Not split (full mix)',
 };
 
