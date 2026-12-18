@@ -27,3 +27,4 @@ dist-ssr
 public/ort/
 
 *.whl
+__pycache__/
