@@ -1,6 +1,6 @@
 """musicTabify splitter: splits a short clip into drums / bass / other / vocals with HTDemucs.
 
-Runs on a free Hugging Face Docker Space. The website sends a 44.1 kHz WAV clip (max ~60 s) and gets back
+Runs on Modal (see modal_app.py) or any container host (see Dockerfile). The website sends a 44.1 kHz WAV clip (max ~60 s) and gets back
 the four stems as MP3s (base64 in JSON). Everything else (melody, chords) still runs in the browser.
 Set MOCK=1 to skip the model (for local testing of the HTTP side).
 """

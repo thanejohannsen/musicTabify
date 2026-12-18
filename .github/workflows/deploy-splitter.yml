@@ -1,4 +1,4 @@
-name: Deploy splitter to Hugging Face
+name: Deploy splitter to Modal
 
 on:
   push:
@@ -14,26 +14,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install huggingface_hub==0.27.1
-      - name: Create or update the Space
+      - run: pip install modal==1.7.1
+      - name: Deploy
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
         run: |
-          if [ -z "$HF_TOKEN" ]; then
-            echo "::warning::Skipping: add a Hugging Face write token as the HF_TOKEN repository secret to deploy the splitter."
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "::warning::Skipping: add MODAL_TOKEN_ID and MODAL_TOKEN_SECRET repository secrets to deploy the splitter."
             exit 0
           fi
-          python - <<'PY'
-          import os
-          from huggingface_hub import HfApi
-          api = HfApi(token=os.environ["HF_TOKEN"])
-          user = api.whoami()["name"]
-          repo = f"{user}/musictabify-splitter"
-          api.create_repo(repo, repo_type="space", space_sdk="docker", exist_ok=True)
-          api.upload_folder(folder_path="server", repo_id=repo, repo_type="space", commit_message="Deploy from GitHub")
-          host = f"https://{user.lower().replace('_', '-')}-musictabify-splitter.hf.space"
-          print(f"Space: https://huggingface.co/spaces/{repo}")
-          print(f"API:   {host}")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write(f"Space: https://huggingface.co/spaces/{repo}\n\nAPI: {host}\n")
-          PY
+          modal deploy server/modal_app.py 2>&1 | tee deploy.log
+          url=$(grep -oE 'https://[a-z0-9-]+--musictabify-splitter-web[a-z0-9-]*\.modal\.run' deploy.log | head -1)
+          echo "Splitter URL: $url"
+          echo "Splitter URL: $url" >> "$GITHUB_STEP_SUMMARY"

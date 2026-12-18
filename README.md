@@ -36,6 +36,8 @@ Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy.yml`.
 ## Splitting server (for phones)
 
 Phones can't hold the splitting model in a browser tab, so on phones the clip is split by a small server instead:
-`server/` is a FastAPI app running HTDemucs on a free Hugging Face Docker Space. It's deployed by
-`.github/workflows/deploy-splitter.yml` whenever `server/` changes, using the `HF_TOKEN` repository secret
-(a Hugging Face **write** token). The site finds it through `VITE_SPLITTER_URL`, set in `deploy.yml`.
+`server/app.py` is a FastAPI app running HTDemucs on CPU, deployed to [Modal](https://modal.com) by
+`server/modal_app.py` (scales to zero; covered by Modal's free monthly credits at personal-use volume).
+`.github/workflows/deploy-splitter.yml` deploys it whenever `server/` changes, using the `MODAL_TOKEN_ID` and
+`MODAL_TOKEN_SECRET` repository secrets. The site finds it through `VITE_SPLITTER_URL`, set in `deploy.yml`.
+`server/Dockerfile` runs the same app on any container host.
