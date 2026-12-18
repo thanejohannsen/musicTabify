@@ -63,3 +63,4 @@ button.stop { background: var(--text); color: #0b0d12; }
 .meter { position: relative; height: 8px; margin-top: 10px; background: #0f1115; border-radius: 4px; overflow: hidden; }
 .meter > span { position: absolute; left: 0; top: 0; height: 100%; background: #4cc38a; transition: width 0.05s; }
 .meter > span.progress { height: 2px; top: auto; bottom: 0; background: #ff5c6c; }
+.controls .full { flex-basis: 100%; margin: 0; }

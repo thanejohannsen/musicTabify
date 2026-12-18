@@ -22,7 +22,10 @@ function post(msg: WorkerResponse, transfer: Transferable[] = []) {
   ctx.postMessage(msg, transfer);
 }
 
-/** Download the model once and keep it in the Cache API so later visits skip the ~170 MB download. */
+/**
+ * Download the model once and keep it in the Cache API so later visits skip the ~170 MB download.
+ * Written to avoid holding more than one copy of the model in memory at a time (phones are tight on RAM).
+ */
 async function fetchModel(): Promise<ArrayBuffer> {
   let cache: Cache | null = null;
   try {
@@ -36,52 +39,59 @@ async function fetchModel(): Promise<ArrayBuffer> {
     cache = null; // Cache API unavailable (e.g. private mode); just download.
   }
   const res = await fetch(MODEL_URL);
-  if (!res.ok || !res.body) throw new Error(`Model download failed: HTTP ${res.status}`);
-  const total = Number(res.headers.get('Content-Length')) || 172_000_000;
+  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+  if (cache) {
+    // Let the browser stream a second copy straight to disk.
+    cache.put(MODEL_URL, res.clone()).catch(() => {});
+  }
+  const total = Number(res.headers.get('Content-Length')) || 0;
   const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
+  let buf = new Uint8Array(total || 180_000_000);
   let loaded = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
-    loaded += value.length;
-    post({ type: 'progress', stage: 'download', value: Math.min(1, loaded / total) });
-  }
-  const buf = new Uint8Array(loaded);
-  let off = 0;
-  for (const c of chunks) {
-    buf.set(c, off);
-    off += c.length;
-  }
-  if (cache) {
-    try {
-      await cache.put(MODEL_URL, new Response(buf.slice().buffer, { headers: { 'Content-Type': 'application/octet-stream' } }));
-    } catch {
-      /* storage quota; not fatal */
+    if (loaded + value.length > buf.length) {
+      const bigger = new Uint8Array(Math.max(buf.length * 1.25, loaded + value.length));
+      bigger.set(buf.subarray(0, loaded));
+      buf = bigger;
     }
+    buf.set(value, loaded);
+    loaded += value.length;
+    post({ type: 'progress', stage: 'download', value: Math.min(1, loaded / (total || 172_000_000)) });
   }
-  return buf.buffer;
+  return loaded === buf.length ? buf.buffer : buf.slice(0, loaded).buffer;
 }
 
 let processor: DemucsProcessor | null = null;
 let processorBackend = '';
-let modelBytes: ArrayBuffer | null = null;
 
 async function getProcessor(forceCpu: boolean): Promise<DemucsProcessor> {
   const wantBackend = forceCpu || !('gpu' in navigator) ? 'wasm' : 'webgpu';
   if (processor && processorBackend === wantBackend) return processor;
-  modelBytes ??= await fetchModel();
+  processor = null; // let the old session be garbage-collected first
+  let modelBytes: ArrayBuffer | null;
+  try {
+    modelBytes = await fetchModel();
+  } catch (err) {
+    throw new Error(
+      `Couldn't download the stem separation model from Hugging Face (${(err as Error).message}). Check your connection, or use "Analyze without splitting".`,
+    );
+  }
   post({ type: 'progress', stage: 'load', value: 0, detail: wantBackend });
   const p = new DemucsProcessor({
     ort,
-    sessionOptions: { executionProviders: wantBackend === 'webgpu' ? ['webgpu'] : ['wasm'] },
+    sessionOptions: {
+      executionProviders: wantBackend === 'webgpu' ? ['webgpu'] : ['wasm'],
+      enableCpuMemArena: false,
+      enableMemPattern: false,
+    },
     onProgress: ({ progress, currentSegment, totalSegments }) =>
       post({ type: 'progress', stage: 'separate', value: progress, detail: `segment ${currentSegment}/${totalSegments}` }),
     onLog: (phase, message) => post({ type: 'log', message: `[${phase}] ${message}` }),
   });
-  // ORT may take ownership of the buffer, so give it a copy and keep ours for a CPU retry.
-  await p.loadModel(modelBytes.slice(0));
+  await p.loadModel(modelBytes);
+  modelBytes = null; // ONNX Runtime has its own copy now
   post({ type: 'progress', stage: 'load', value: 1, detail: wantBackend });
   processor = p;
   processorBackend = wantBackend;
@@ -93,19 +103,12 @@ ctx.onmessage = async (e: MessageEvent<WorkerRequest>) => {
   if (req.type !== 'separate') return;
   try {
     const t0 = performance.now();
-    try {
-      modelBytes ??= await fetchModel();
-    } catch (err) {
-      throw new Error(
-        `Couldn't download the stem separation model from Hugging Face (${(err as Error).message}). Check your connection, or use "Analyze without splitting".`,
-      );
-    }
     let result;
     try {
       const p = await getProcessor(req.forceCpu);
       result = await p.separate(req.left, req.right);
     } catch (err) {
-      if (processorBackend === 'wasm' || req.forceCpu) throw err;
+      if (processorBackend === 'wasm' || req.forceCpu || (err as Error).message.startsWith("Couldn't download")) throw err;
       post({ type: 'log', message: `WebGPU failed (${(err as Error).message}); retrying on CPU.` });
       processor = null;
       const p = await getProcessor(true);

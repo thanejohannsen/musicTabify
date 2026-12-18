@@ -141,7 +141,9 @@ export class Analyzer {
     t = performance.now();
     const bp = this.getBasicPitch();
     onProgress({ stage: 'melody', value: 0, detail: 'vocals' });
-    const vocalNotes = await transcribePolyphonic(bp, sep.mono22k.vocals, { minFreq: 70, maxFreq: 1400, minNoteSeconds: 0.1 }, (p) =>
+    // Without separation the bass is still in the mix, so stay above it (roughly C3 and up).
+    const vocalMinFreq = opts.skipSeparation ? 130 : 70;
+    const vocalNotes = await transcribePolyphonic(bp, sep.mono22k.vocals, { minFreq: vocalMinFreq, maxFreq: 1400, minNoteSeconds: 0.1 }, (p) =>
       onProgress({ stage: 'melody', value: p * 0.5, detail: 'vocals' }),
     );
     const vocalMelody = toMonophonic(vocalNotes, 'loudest');

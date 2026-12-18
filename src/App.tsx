@@ -20,6 +20,13 @@ const STAGES: { id: Stage; label: string }[] = [
 
 type Status = 'idle' | 'decoding' | 'ready' | 'running' | 'done' | 'error';
 
+/** iPhones and iPads (iPadOS reports itself as a Mac, so also check for touch). */
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1);
+const RUNNING_FLAG = 'musictabify-split-running';
+// If the flag survived, the tab was killed mid-split (out of memory) and the page reloaded.
+const CRASHED_LAST_TIME = sessionStorage.getItem(RUNNING_FLAG) === '1';
+sessionStorage.removeItem(RUNNING_FLAG);
+
 export default function App() {
   const analyzer = useMemo(() => new Analyzer(), []);
   const [file, setFile] = useState<File | null>(null);
@@ -30,7 +37,11 @@ export default function App() {
   const [forceCpu, setForceCpu] = useState(false);
   const [status, setStatus] = useState<Status>('idle');
   const [progress, setProgress] = useState<Partial<Record<Stage, ProgressEvent>>>({});
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    CRASHED_LAST_TIME
+      ? 'The last analysis ran out of memory and the page reloaded. Splitting a song needs more memory than this device gives a browser tab. Try it on a computer, or use "Analyze without splitting".'
+      : null,
+  );
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [log, setLog] = useState<string[]>([]);
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -91,6 +102,7 @@ export default function App() {
       const clip: Clip = clipFrom(decoded, offset, length);
       if (isSilent(clip)) throw new Error('That part of the file is silent. Pick a different start point.');
       addLog(`Analysing ${clip.duration.toFixed(1)} s starting at ${clip.offset.toFixed(1)} s`);
+      if (!skipSeparation) sessionStorage.setItem(RUNNING_FLAG, '1');
       const r = await analyzer.analyze(clip, { forceCpu, skipSeparation }, (p) => setProgress((prev) => ({ ...prev, [p.stage]: p })), addLog);
       // Mark earlier stages complete even if they were skipped (e.g. cached model).
       setProgress((prev) => {
@@ -107,6 +119,8 @@ export default function App() {
       setStatus('error');
       setError((e as Error).message);
       addLog(`Error: ${(e as Error).message}`);
+    } finally {
+      sessionStorage.removeItem(RUNNING_FLAG);
     }
   }
 
@@ -191,6 +205,12 @@ export default function App() {
           <button disabled={status === 'running' || status === 'decoding'} onClick={() => run()}>
             {status === 'running' ? `Working… ${elapsed}s` : 'Analyze'}
           </button>
+          {IS_IOS && (
+            <p className="muted small full">
+              Heads-up: on iPhone and iPad, splitting usually runs out of memory and reloads the page. A computer works best for
+              now; "Analyze without splitting" works here but is rougher.
+            </p>
+          )}
         </section>
       )}
 
@@ -233,7 +253,8 @@ function Results({ result }: { result: AnalysisResult }) {
   const { chords, clip } = result;
   const flats = usesFlats(chords.key);
   const vocab = chordVocabulary(chords.segments);
-  const vocalsQuiet = result.stemLevels.vocals < 0.15;
+  const split = result.backend === 'webgpu' || result.backend === 'wasm';
+  const vocalsQuiet = split && result.stemLevels.vocals < 0.15;
 
   const stemUrls = useMemo(() => {
     const urls: Record<string, string> = {};
@@ -325,13 +346,15 @@ function Results({ result }: { result: AnalysisResult }) {
       </section>
 
       <section className="card">
-        <h2>Stems</h2>
-        <p className="muted small">Listen to these to judge how clean the split was. Bad separation means bad notes downstream.</p>
+        <h2>{split ? 'Stems' : 'Audio'}</h2>
+        {split ? (
+          <p className="muted small">Listen to these to judge how clean the split was. Bad separation means bad notes downstream.</p>
+        ) : (
+          <p className="muted small">This run skipped splitting, so there are no separate stems, only the original clip.</p>
+        )}
         <div className="stems">
           <StemRow name="original clip" url={stemUrls.mix} level={1} />
-          {STEM_NAMES.map((n) => (
-            <StemRow key={n} name={n} url={stemUrls[n]} level={result.stemLevels[n]} />
-          ))}
+          {split && STEM_NAMES.map((n) => <StemRow key={n} name={n} url={stemUrls[n]} level={result.stemLevels[n]} />)}
         </div>
         <p>
           <a href={jsonUrl} download="musictabify-analysis.json">
