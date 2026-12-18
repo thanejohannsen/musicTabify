@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { ChordSegment } from './pipeline/chords';
 import type { MelodyNote } from './pipeline/melody';
 import { midiToName } from './pipeline/music';
@@ -9,6 +10,10 @@ interface Props {
   topLine: MelodyNote[];
   chords: ChordSegment[];
   flats: boolean;
+  /** Current playback position in clip seconds, or null when stopped. */
+  playhead?: number | null;
+  /** Called with clip seconds when the roll is clicked. */
+  onSeek?: (t: number) => void;
 }
 
 const ROW = 9;
@@ -16,7 +21,15 @@ const LEFT = 40;
 const TOP = 22;
 const PX_PER_SEC = 40;
 
-export function PianoRoll({ duration, offset, vocal, topLine, chords, flats }: Props) {
+export function PianoRoll({ duration, offset, vocal, topLine, chords, flats, playhead, onSeek }: Props) {
+  const scroller = useRef<HTMLDivElement>(null);
+  // Keep the playhead in view while playing.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || playhead == null) return;
+    const px = LEFT + playhead * PX_PER_SEC;
+    if (px < el.scrollLeft + LEFT || px > el.scrollLeft + el.clientWidth - 40) el.scrollLeft = Math.max(0, px - LEFT - 20);
+  }, [playhead]);
   const all = [...vocal, ...topLine];
   if (all.length === 0) return <p className="muted">No notes to draw.</p>;
   const lo = Math.min(...all.map((n) => n.midi)) - 2;
@@ -47,8 +60,17 @@ export function PianoRoll({ duration, offset, vocal, topLine, chords, flats }: P
     );
 
   return (
-    <div className="pianoroll">
-      <svg width={width} height={height}>
+    <div className="pianoroll" ref={scroller}>
+      <svg
+        width={width}
+        height={height}
+        style={onSeek ? { cursor: 'pointer' } : undefined}
+        onClick={(e) => {
+          if (!onSeek) return;
+          const t = (e.clientX - e.currentTarget.getBoundingClientRect().left - LEFT) / PX_PER_SEC;
+          onSeek(Math.max(0, Math.min(duration, t)));
+        }}
+      >
         {rowsEls}
         {chords.map((c, i) => (
           <g key={`c${i}`}>
@@ -71,6 +93,7 @@ export function PianoRoll({ duration, offset, vocal, topLine, chords, flats }: P
           </rect>
         ))}
         {ticks}
+        {playhead != null && <line x1={x(playhead)} x2={x(playhead)} y1={TOP - 16} y2={height - 16} className="pr-playhead" />}
       </svg>
     </div>
   );
