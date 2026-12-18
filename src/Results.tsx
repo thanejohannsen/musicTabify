@@ -6,6 +6,15 @@ import { STEM_NAMES } from './pipeline/protocol';
 import { encodeWav } from './pipeline/wav';
 import type { MelodyNote } from './pipeline/melody';
 import { PianoRoll } from './PianoRoll';
+import { Guitar } from './Guitar';
+
+/** Stable per-result key so the guitar view resets (capo, line) when a different result is shown. */
+const resultIds = new WeakMap<AnalysisResult, number>();
+let nextResultId = 1;
+function resultKey(r: AnalysisResult): number {
+  if (!resultIds.has(r)) resultIds.set(r, nextResultId++);
+  return resultIds.get(r)!;
+}
 import { NotePlayer, type Mix, type PlayParts } from './player';
 
 const BACKEND_LABELS: Record<string, string> = {
@@ -216,6 +225,8 @@ export function Results({ result }: { result: AnalysisResult }) {
           from that spot.
         </p>
       </section>
+
+      <Guitar key={resultKey(result)} result={result} flats={flats} preferVocal={vocalsHaveNotes(result)} />
 
       <section className="card">
         <h2>Chord timeline</h2>

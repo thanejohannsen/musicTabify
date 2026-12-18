@@ -112,3 +112,31 @@ button.link.danger, button.secondary.danger { color: #ff8f8f; }
 .result-bar .grow { flex: 1; }
 .result-bar button { margin-left: 0; }
 @media (max-width: 640px) { .save-list li { grid-template-columns: 1fr; } .save-list .actions { grid-column: 1; grid-row: auto; } }
+
+/* ---- Play it on guitar ---- */
+.guitar .loop { margin-bottom: 14px; }
+.loop-chords { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.loop-chord { display: flex; flex-direction: column; align-items: center; min-width: 52px; padding: 6px 10px; border-radius: 10px; background: #232a3b; border: 1px solid #2f3850; }
+.loop-chord strong { font-size: 18px; }
+.capo-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
+.capo-row label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.capo-row select { background: #0f1115; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.shapes { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
+.chord-card { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 10px; background: #12151b; border: 1px solid var(--line); border-radius: 10px; min-width: 112px; text-align: center; }
+.chord-name { font-weight: 700; font-size: 16px; }
+.diagram .fret { stroke: #3a4256; stroke-width: 1; }
+.diagram .string { stroke: #8b93a7; stroke-width: 1; }
+.diagram .nut { fill: #e7e9ee; }
+.diagram .dot { fill: var(--accent); }
+.diagram .open { fill: none; stroke: #e7e9ee; stroke-width: 1.3; }
+.diagram .mark { fill: #8b93a7; font-size: 11px; }
+.diagram .fret-label { fill: #8b93a7; font-size: 10px; }
+.link-btn { background: none; border: 0; color: var(--accent); padding: 0; margin: 0; font-size: 12px; font-weight: 400; cursor: pointer; }
+.tab-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+.tab-head h3 { margin: 0; }
+.seg-toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg-toggle button { background: transparent; color: var(--muted); border-radius: 0; margin: 0; padding: 5px 10px; font-weight: 500; }
+.seg-toggle button.on { background: #232a3b; color: var(--text); }
+.small-btn { padding: 5px 10px; font-size: 13px; margin-left: auto; }
+.tab { display: grid; gap: 10px; overflow-x: auto; }
+.tab pre { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.35; color: #d7dbe6; }
