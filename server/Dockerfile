@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir --user torch==2.5.1 --index-url https://download.
 COPY --chown=user requirements.txt .
 RUN pip install --no-cache-dir --user -r requirements.txt
 # Download the model weights at build time so the first request isn't slow.
-RUN python -c "from demucs.pretrained import get_model; get_model('htdemucs')"
+RUN python -c "from demucs.pretrained import get_model; get_model('htdemucs'); get_model('htdemucs_6s')"
 
 COPY --chown=user app.py .
 EXPOSE 7860

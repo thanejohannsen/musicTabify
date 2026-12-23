@@ -68,6 +68,7 @@ export function Results({ result }: { result: AnalysisResult }) {
             chords: INSTRUMENT_NAMES[result.instruments.chords],
           }
         : null,
+      instrumentsError: result.instrumentsError ?? null,
       chords: chords.segments.map((s) => ({ start: +s.start.toFixed(2), end: +s.end.toFixed(2), name: s.name, confidence: +s.confidence.toFixed(2) })),
       vocalMelody: result.vocalMelody.map((n) => ({ start: +n.start.toFixed(2), end: +n.end.toFixed(2), note: midiToName(n.midi, flats), midi: n.midi })),
       instrumentalTopLine: result.instrumentalTopLine.map((n) => ({ start: +n.start.toFixed(2), end: +n.end.toFixed(2), note: midiToName(n.midi, flats), midi: n.midi })),

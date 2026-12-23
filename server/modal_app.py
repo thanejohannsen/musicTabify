@@ -18,7 +18,7 @@ image = (
     .pip_install("torch==2.5.1", index_url="https://download.pytorch.org/whl/cpu")
     .pip_install_from_requirements(str(HERE / "requirements.txt"))
     # Bake the model weights into the image so cold starts don't download them.
-    .run_commands("python -c \"from demucs.pretrained import get_model; get_model('htdemucs')\"")
+    .run_commands("python -c \"from demucs.pretrained import get_model; get_model('htdemucs'); get_model('htdemucs_6s')\"")
     .add_local_file(str(HERE / "app.py"), "/root/splitter_app.py")
 )
 

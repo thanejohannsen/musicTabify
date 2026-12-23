@@ -179,13 +179,21 @@ function toSpans(ws: { t: number; scores: Map<InstrumentId, number> }[], duratio
 }
 
 /** Recognise the instruments in the vocal and "other" stems (mono, any sample rate). */
-export async function detectInstruments(vocals: Float32Array, other: Float32Array, sr: number, split: boolean): Promise<Instruments> {
+export async function detectInstruments(
+  vocals: Float32Array,
+  other: Float32Array,
+  sr: number,
+  split: boolean,
+  /** The full instrumental, when `other` is only the lead part (guitar and piano split off). */
+  accompaniment?: Float32Array,
+): Promise<Instruments> {
   const duration = other.length / sr;
   const v = await windows(vocals, sr);
   const o = split ? await windows(other, sr) : v;
+  const acc = accompaniment ? await windows(accompaniment, sr) : o;
   // Whole-clip winner for the chords, leaving out the voice (it's never the chord instrument).
   const total = new Map<InstrumentId, number>();
-  for (const w of o) for (const [k, s] of w.scores) total.set(k, (total.get(k) ?? 0) + s);
+  for (const w of acc) for (const [k, s] of w.scores) total.set(k, (total.get(k) ?? 0) + s);
   let chords = best(total, 'voice_oohs') ?? 'acoustic_grand_piano';
   if (chords === 'lead_2_sawtooth') chords = 'pad_2_warm';
   // Without a split, the "other" part is the whole mix: don't let the singer's voice play the instrumental line.

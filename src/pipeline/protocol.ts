@@ -26,5 +26,10 @@ export type WorkerResponse =
       stems: Record<StemName, Stem>;
       /** Mono 22.05 kHz versions for analysis. */
       mono22k: Record<StemName, Float32Array>;
+      /**
+       * Mono 22.05 kHz "other" with guitar and piano taken out (6-stem server split only): where a lead
+       * instrument such as a harmonica, sax or synth lead ends up on its own.
+       */
+      lead?: Float32Array;
     }
   | { type: 'error'; message: string };

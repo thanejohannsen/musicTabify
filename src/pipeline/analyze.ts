@@ -46,6 +46,8 @@ export interface AnalysisResult {
   tuningCents?: number;
   /** Which instrument plays each part, for note playback. Missing on older saves (see instrumentsFor). */
   instruments?: Instruments | null;
+  /** Why instrument recognition failed, if it did (shown in the export to help debugging). */
+  instrumentsError?: string;
   backend: string;
   timings: Record<string, number>;
 }
@@ -158,9 +160,13 @@ export class Analyzer {
     const tuning = estimateTuning([sep.mono22k.other, sep.mono22k.vocals], BASIC_PITCH_SAMPLE_RATE);
     const tuningCents = Math.abs(tuning.cents) >= 10 && tuning.strength >= 0.2 ? tuning.cents : 0;
     const pitched = { ...sep.mono22k };
+    // Use the lead part only when something is actually playing in it; otherwise the top line is the guitar/piano.
+    let leadPitched = sep.lead && rms(sep.lead) >= 0.2 * rms(sep.mono22k.other) ? sep.lead : undefined;
+    if (sep.lead && !leadPitched) onLog('No separate lead instrument found; using the whole instrumental for the top line.');
     if (tuningCents) {
       onLog(`Recording is ${tuningCents.toFixed(0)} cents off A440; correcting before note and chord detection.`);
       for (const name of ['vocals', 'other', 'bass'] as const) pitched[name] = retune(sep.mono22k[name], BASIC_PITCH_SAMPLE_RATE, tuningCents);
+      if (leadPitched) leadPitched = retune(leadPitched, BASIC_PITCH_SAMPLE_RATE, tuningCents);
     }
     const scale = timeScale(tuningCents);
     const rescale = <T extends { start: number; end: number }>(xs: T[]) => xs.map((x) => ({ ...x, start: x.start * scale, end: x.end * scale }));
@@ -174,7 +180,8 @@ export class Analyzer {
       onProgress({ stage: 'melody', value: p * 0.5, detail: 'vocals' }),
     );
     const vocalMelody = rescale(toMonophonic(vocalNotes, 'loudest'));
-    const otherNotes = await transcribePolyphonic(bp, pitched.other, { minFreq: 100, maxFreq: 2000, minNoteSeconds: 0.1 }, (p) =>
+    // The top line comes from the lead part when the split kept guitar and piano apart (6-stem server split).
+    const otherNotes = await transcribePolyphonic(bp, leadPitched ?? pitched.other, { minFreq: 100, maxFreq: 2000, minNoteSeconds: 0.1 }, (p) =>
       onProgress({ stage: 'melody', value: 0.5 + p * 0.5, detail: 'instrumental' }),
     );
     const instrumentalTopLine = rescale(toMonophonic(otherNotes, 'highest'));
@@ -201,10 +208,12 @@ export class Analyzer {
     t = performance.now();
     onProgress({ stage: 'instruments', value: 0 });
     let instruments: Instruments | null = null;
+    let instrumentsError: string | undefined;
     try {
-      instruments = await detectInstruments(sep.mono22k.vocals, sep.mono22k.other, BASIC_PITCH_SAMPLE_RATE, !opts.skipSeparation);
+      instruments = await detectInstruments(sep.mono22k.vocals, sep.lead ?? sep.mono22k.other, BASIC_PITCH_SAMPLE_RATE, !opts.skipSeparation, sep.lead ? sep.mono22k.other : undefined);
     } catch (e) {
-      onLog(`Couldn't recognise the instruments (${(e as Error).message}); playback will use default sounds.`);
+      instrumentsError = describeError(e);
+      onLog(`Couldn't recognise the instruments (${instrumentsError}); playback will use default sounds.`);
     }
     onProgress({ stage: 'instruments', value: 1 });
     timings.instruments = (performance.now() - t) / 1000;
@@ -219,6 +228,7 @@ export class Analyzer {
       rhythm,
       tuningCents,
       instruments,
+      instrumentsError,
       backend: sep.backend,
       timings,
     };
@@ -249,8 +259,19 @@ export async function instrumentsFor(result: AnalysisResult): Promise<Instrument
   const split = !result.backend.startsWith('none');
   try {
     result.instruments = await detectInstruments(mono(result.stems.vocals), mono(result.stems.other), sr, split);
-  } catch {
+  } catch (e) {
     result.instruments = null;
+    result.instrumentsError = describeError(e);
   }
   return result.instruments;
+}
+
+/** A readable message for anything thrown, including DOM Events (a failed script load throws one). */
+function describeError(e: unknown): string {
+  if (e instanceof Error) return `${e.name}: ${e.message}`;
+  if (typeof Event !== 'undefined' && e instanceof Event) {
+    const src = (e.target as HTMLScriptElement | null)?.src;
+    return `${e.type} event${src ? ` loading ${src}` : ''}`;
+  }
+  return String(e);
 }

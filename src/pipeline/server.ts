@@ -47,7 +47,7 @@ async function wake(onProgress: (e: ProgressEvent) => void, onLog: (m: string) =
 function upload(wav: Blob, onProgress: (e: ProgressEvent) => void): Promise<{ sampleRate: number; seconds: number; stems: Record<string, string> }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${SPLITTER_URL}/separate`);
+    xhr.open('POST', `${SPLITTER_URL}/separate?stems=6`);
     xhr.responseType = 'json';
     xhr.timeout = SPLIT_TIMEOUT_MS;
     let ticker = 0;
@@ -118,11 +118,34 @@ export async function serverSeparate(
   onProgress({ stage: 'resample', value: 0, detail: 'decoding stems' });
   const stems = {} as Record<StemName, Stem>;
   const mono22k = {} as Record<StemName, Float32Array>;
-  for (const [i, name] of STEM_NAMES.entries()) {
-    stems[name] = await decodeStem(base64ToBytes(res.stems[name]), clip.left.length, clip.sampleRate);
-    mono22k[name] = resample(toMono(stems[name].left, stems[name].right), clip.sampleRate, BASIC_PITCH_SAMPLE_RATE);
-    onProgress({ stage: 'resample', value: (i + 1) / STEM_NAMES.length });
+  const names = Object.keys(res.stems);
+  const decoded: Record<string, Stem> = {};
+  for (const [i, name] of names.entries()) {
+    decoded[name] = await decodeStem(base64ToBytes(res.stems[name]), clip.left.length, clip.sampleRate);
+    onProgress({ stage: 'resample', value: ((i + 1) / names.length) * 0.8 });
     await new Promise((r) => setTimeout(r, 0));
   }
-  return { type: 'result', backend: 'server', seconds: res.seconds, stems, mono22k };
+  const toMono22k = (s: Stem) => resample(toMono(s.left, s.right), clip.sampleRate, BASIC_PITCH_SAMPLE_RATE);
+  let lead: Float32Array | undefined;
+  if (decoded.guitar && decoded.piano) {
+    // 6-stem split: keep the guitar-and-piano-free "other" for the lead line, and add them back for everything
+    // else (chords, playback, saves), so "other" means the same as with the 4-stem split.
+    lead = toMono22k(decoded.other);
+    const sum = (k: 'left' | 'right') => {
+      const out = new Float32Array(clip.left.length);
+      for (const n of ['other', 'guitar', 'piano']) {
+        const x = decoded[n][k];
+        for (let i = 0; i < out.length; i++) out[i] += x[i];
+      }
+      return out;
+    };
+    decoded.other = { left: sum('left'), right: sum('right') };
+    onLog('Server split into 6 parts: guitar and piano kept apart from the lead line.');
+  }
+  for (const name of STEM_NAMES) {
+    stems[name] = decoded[name];
+    mono22k[name] = toMono22k(stems[name]);
+  }
+  onProgress({ stage: 'resample', value: 1 });
+  return { type: 'result', backend: 'server', seconds: res.seconds, stems, mono22k, lead };
 }
