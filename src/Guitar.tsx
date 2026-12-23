@@ -3,6 +3,7 @@ import type { AnalysisResult } from './pipeline/analyze';
 import type { Rhythm } from './pipeline/rhythm';
 import { chartBars, renderBarTab, type Strum, timedChords, type TimedChord } from './guitar/chart';
 import { pitchClassName } from './pipeline/music';
+import { INSTRUMENT_NAMES } from './pipeline/instruments';
 import { fretMelody, renderTabBlocks, type TabBlock } from './guitar/fretboard';
 import { rankCapos, voicingsFor, type Voicing } from './guitar/voicings';
 import { chordChanges, findLoop, romanNumeral, type ProgressionChord } from './guitar/summary';
@@ -43,7 +44,16 @@ export function Guitar({
 
   const unique = useMemo(() => [...new Map(changes.map((c) => [c.name, c])).values()], [changes]);
   const melody = line === 'vocal' ? result.vocalMelody : result.instrumentalTopLine;
-  const tab = useMemo(() => fretMelody(melody, { capo }), [melody, capo]);
+  const [octave, setOctave] = useState(0);
+  const tab = useMemo(
+    () => fretMelody(octave ? melody.map((n) => ({ ...n, midi: n.midi + 12 * octave })) : melody, { capo }),
+    [melody, capo, octave],
+  );
+  // Name the top line after the instrument heard in it (e.g. "Harmonica"), not just "synth".
+  const topName = useMemo(() => {
+    const ids = [...new Set((result.instruments?.other ?? []).map((x) => x.id))].filter((id) => id !== 'voice_oohs');
+    return ids.length ? ids.map((id) => INSTRUMENT_NAMES[id]).join(' / ') : 'Synth';
+  }, [result.instruments]);
   const shapeOf = (c: { root: number; quality: string }) => `${pitchClassName((c.root - capo + 12) % 12, flats)}${QUALITY_SUFFIX[c.quality]}`;
   const chordLabel = (c: TimedChord) => (capo ? `${c.name} (${shapeOf(c)})` : c.name);
   const barTab = useMemo(
@@ -155,7 +165,15 @@ export function Guitar({
                 Vocal
               </button>
               <button className={line === 'top' ? 'on' : ''} onClick={() => setLine('top')}>
-                Synth / top line
+                {topName} / top line
+              </button>
+            </div>
+            <div className="seg-toggle" title="Play the line an octave lower or higher, which often fits the guitar better">
+              <button className={octave === -1 ? 'on' : ''} onClick={() => setOctave(octave === -1 ? 0 : -1)}>
+                Octave down
+              </button>
+              <button className={octave === 1 ? 'on' : ''} onClick={() => setOctave(octave === 1 ? 0 : 1)}>
+                Octave up
               </button>
             </div>
             {barTab && (

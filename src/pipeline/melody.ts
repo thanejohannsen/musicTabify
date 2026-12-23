@@ -71,8 +71,42 @@ export async function transcribePolyphonic(
  * Reduce overlapping notes to one line: at each 10 ms step keep the loudest (or highest) sounding note,
  * then merge runs of the same pitch and drop blips.
  */
-export function toMonophonic(notes: NoteEventTime[], pick: 'loudest' | 'highest' = 'loudest', minNoteSeconds = 0.08): MelodyNote[] {
-  if (notes.length === 0) return [];
+/** Intervals (semitones) from a note to its strongest overtones: octave, octave + fifth, two octaves, ... */
+const OVERTONES = new Set([12, 19, 24, 28, 31]);
+
+/**
+ * Remove notes that are really overtones of a lower note sounding at the same time. Reedy instruments
+ * (harmonica, sax, organ) have loud overtones that the transcriber reports as extra notes, and 'highest' would
+ * otherwise pick them over the real note.
+ */
+export function dropOvertones(notes: NoteEventTime[]): NoteEventTime[] {
+  const end = (n: NoteEventTime) => n.startTimeSeconds + n.durationSeconds;
+  return notes.filter((hi) => {
+    return !notes.some((lo) => {
+      if (lo === hi || !OVERTONES.has(hi.pitchMidi - lo.pitchMidi)) return false;
+      const overlap = Math.min(end(hi), end(lo)) - Math.max(hi.startTimeSeconds, lo.startTimeSeconds);
+      return overlap >= 0.5 * hi.durationSeconds && lo.amplitude >= 0.5 * hi.amplitude;
+    });
+  });
+}
+
+/**
+ * Drop short notes that leap an octave or more above both neighbours and straight back: almost always an
+ * overtone that slipped through, not a real jump in the tune.
+ */
+export function dropSpikes(line: MelodyNote[]): MelodyNote[] {
+  return line.filter((n, i) => {
+    const a = line[i - 1];
+    const b = line[i + 1];
+    if (!a || !b || n.end - n.start > 0.4) return true;
+    const close = n.start - a.end < 0.25 && b.start - n.end < 0.25;
+    return !(close && n.midi - a.midi >= 12 && n.midi - b.midi >= 12);
+  });
+}
+
+export function toMonophonic(allNotes: NoteEventTime[], pick: 'loudest' | 'highest' = 'loudest', minNoteSeconds = 0.08): MelodyNote[] {
+  if (allNotes.length === 0) return [];
+  const notes = dropOvertones(allNotes);
   const step = 0.01;
   const endTime = Math.max(...notes.map((n) => n.startTimeSeconds + n.durationSeconds));
   const nSteps = Math.ceil(endTime / step) + 1;
@@ -124,7 +158,7 @@ export function toMonophonic(notes: NoteEventTime[], pick: 'loudest' | 'highest'
       prev.amplitude = Math.max(prev.amplitude, n.amplitude);
     } else merged.push({ ...n });
   }
-  return merged;
+  return dropSpikes(merged);
 }
 
 /** Pitch-class histogram weighted by note duration, used as a key hint. */
