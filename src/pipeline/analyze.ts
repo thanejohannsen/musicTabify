@@ -6,6 +6,7 @@ import { melodyPitchClasses, toMonophonic, transcribePolyphonic, BASIC_PITCH_SAM
 import { resample, rms, toMono } from './dsp';
 import { serverSeparate } from './server';
 import { analyzeRhythm, type Rhythm } from './rhythm';
+import { estimateTuning, retune, timeScale } from './tuning';
 import { timedChords } from '../guitar/chart';
 import { STEM_NAMES, type Stem, type StemName, type WorkerRequest, type WorkerResponse } from './protocol';
 
@@ -40,6 +41,8 @@ export interface AnalysisResult {
   chords: ChordAnalysis;
   /** Tempo, beats and bar lines. Missing on results saved before beat detection existed (see rhythmFor). */
   rhythm?: Rhythm | null;
+  /** How far the recording sits from A = 440 tuning, in cents (notes and chords are already corrected for it). */
+  tuningCents?: number;
   backend: string;
   timings: Record<string, number>;
 }
@@ -147,28 +150,41 @@ export class Analyzer {
     const maxLevel = Math.max(...Object.values(levels), 1e-9);
     for (const name of STEM_NAMES) levels[name] /= maxLevel;
 
+    // Old recordings are often a little sharp or flat; pull them back to standard pitch for note and chord
+    // detection, then map the times back (the shift stretches time by the same tiny ratio).
+    const tuning = estimateTuning([sep.mono22k.other, sep.mono22k.vocals], BASIC_PITCH_SAMPLE_RATE);
+    const tuningCents = Math.abs(tuning.cents) >= 10 && tuning.strength >= 0.2 ? tuning.cents : 0;
+    const pitched = { ...sep.mono22k };
+    if (tuningCents) {
+      onLog(`Recording is ${tuningCents.toFixed(0)} cents off A440; correcting before note and chord detection.`);
+      for (const name of ['vocals', 'other', 'bass'] as const) pitched[name] = retune(sep.mono22k[name], BASIC_PITCH_SAMPLE_RATE, tuningCents);
+    }
+    const scale = timeScale(tuningCents);
+    const rescale = <T extends { start: number; end: number }>(xs: T[]) => xs.map((x) => ({ ...x, start: x.start * scale, end: x.end * scale }));
+
     t = performance.now();
     const bp = this.getBasicPitch();
     onProgress({ stage: 'melody', value: 0, detail: 'vocals' });
     // Without separation the bass is still in the mix, so stay above it (roughly C3 and up).
     const vocalMinFreq = opts.skipSeparation ? 130 : 70;
-    const vocalNotes = await transcribePolyphonic(bp, sep.mono22k.vocals, { minFreq: vocalMinFreq, maxFreq: 1400, minNoteSeconds: 0.1 }, (p) =>
+    const vocalNotes = await transcribePolyphonic(bp, pitched.vocals, { minFreq: vocalMinFreq, maxFreq: 1400, minNoteSeconds: 0.1 }, (p) =>
       onProgress({ stage: 'melody', value: p * 0.5, detail: 'vocals' }),
     );
-    const vocalMelody = toMonophonic(vocalNotes, 'loudest');
-    const otherNotes = await transcribePolyphonic(bp, sep.mono22k.other, { minFreq: 100, maxFreq: 2000, minNoteSeconds: 0.1 }, (p) =>
+    const vocalMelody = rescale(toMonophonic(vocalNotes, 'loudest'));
+    const otherNotes = await transcribePolyphonic(bp, pitched.other, { minFreq: 100, maxFreq: 2000, minNoteSeconds: 0.1 }, (p) =>
       onProgress({ stage: 'melody', value: 0.5 + p * 0.5, detail: 'instrumental' }),
     );
-    const instrumentalTopLine = toMonophonic(otherNotes, 'highest');
+    const instrumentalTopLine = rescale(toMonophonic(otherNotes, 'highest'));
     timings.melody = (performance.now() - t) / 1000;
 
     t = performance.now();
     onProgress({ stage: 'chords', value: 0 });
     await new Promise((r) => setTimeout(r, 0));
-    const chords = detectChords(sep.mono22k.other, sep.mono22k.bass, {
+    const rawChords = detectChords(pitched.other, pitched.bass, {
       sampleRate: BASIC_PITCH_SAMPLE_RATE,
       keyHint: levels.vocals > 0.15 ? melodyPitchClasses(vocalMelody) : undefined,
     });
+    const chords = { ...rawChords, segments: rescale(rawChords.segments), frameTimes: rawChords.frameTimes.map((x) => x * scale) };
     onProgress({ stage: 'chords', value: 1 });
     timings.chords = (performance.now() - t) / 1000;
 
@@ -187,6 +203,7 @@ export class Analyzer {
       instrumentalTopLine,
       chords,
       rhythm,
+      tuningCents,
       backend: sep.backend,
       timings,
     };

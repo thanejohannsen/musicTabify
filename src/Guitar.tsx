@@ -86,6 +86,15 @@ export function Guitar({
         </div>
       )}
 
+      {result.tuningCents != null && Math.abs(result.tuningCents) >= 15 && (
+        <p className="tuning-note small">
+          This recording is about {Math.round(Math.abs(result.tuningCents))} cents {result.tuningCents > 0 ? 'sharp' : 'flat'} of standard tuning
+          (between two notes), so it will sound out of tune if you play along with it as is. To match it, set your tuner to A ={' '}
+          {(440 * 2 ** (result.tuningCents / 1200)).toFixed(0)} Hz and tune every string to that. The chords and tab below are shown at
+          normal pitch.
+        </p>
+      )}
+
       <div className="capo-row">
         <label>
           Capo

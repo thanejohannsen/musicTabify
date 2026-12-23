@@ -150,3 +150,4 @@ button.link.danger, button.secondary.danger { color: #ff8f8f; }
 .tab .tab-count { color: #6c7590; }
 .tab pre { position: relative; }
 .tab-playhead { position: absolute; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 6px rgba(124, 156, 255, 0.9); pointer-events: none; }
+.tuning-note { margin: 0 0 12px; padding: 8px 10px; border-radius: 8px; background: #2a2416; border: 1px solid #4a3d1f; color: #f0dcae; }

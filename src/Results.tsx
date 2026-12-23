@@ -44,10 +44,16 @@ export function Results({ result }: { result: AnalysisResult }) {
   }, [result, clip]);
   useEffect(() => () => Object.values(stemUrls).forEach((u) => URL.revokeObjectURL(u)), [stemUrls]);
 
+  // Beat grid (worked out from the stems for results saved before beat detection existed) and the strum to suggest.
+  const rhythm = useMemo(() => rhythmFor(result), [result]);
+  const strum = useMemo(() => suggestStrum(rhythm?.feel), [rhythm]);
+
   const jsonUrl = useMemo(() => {
     const data = {
       clip: { offset: clip.offset, duration: clip.duration },
       key: chords.key ? keyName(chords.key) : null,
+      tuningCents: result.tuningCents != null ? Math.round(result.tuningCents) : null,
+      bpm: rhythm?.bpm ?? null,
       chords: chords.segments.map((s) => ({ start: +s.start.toFixed(2), end: +s.end.toFixed(2), name: s.name, confidence: +s.confidence.toFixed(2) })),
       vocalMelody: result.vocalMelody.map((n) => ({ start: +n.start.toFixed(2), end: +n.end.toFixed(2), note: midiToName(n.midi, flats), midi: n.midi })),
       instrumentalTopLine: result.instrumentalTopLine.map((n) => ({ start: +n.start.toFixed(2), end: +n.end.toFixed(2), note: midiToName(n.midi, flats), midi: n.midi })),
@@ -56,7 +62,7 @@ export function Results({ result }: { result: AnalysisResult }) {
       timings: result.timings,
     };
     return URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-  }, [result, clip, chords, flats]);
+  }, [result, clip, chords, flats, rhythm]);
 
   // ---- Note playback ----
   const playerRef = useRef<NotePlayer | null>(null);
@@ -67,9 +73,6 @@ export function Results({ result }: { result: AnalysisResult }) {
   const [volume, setVolume] = useState(0.8);
   const [sound, setSound] = useState<Sound>('synth');
 
-  // Beat grid (worked out from the stems for results saved before beat detection existed) and the strum to suggest.
-  const rhythm = useMemo(() => rhythmFor(result), [result]);
-  const strum = useMemo(() => suggestStrum(rhythm?.feel), [rhythm]);
 
   useEffect(() => {
     // Built lazily on first Play (browsers only allow sound after a click); thrown away when the result changes.
