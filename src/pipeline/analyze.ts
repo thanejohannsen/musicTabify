@@ -7,6 +7,7 @@ import { resample, rms, toMono } from './dsp';
 import { serverSeparate } from './server';
 import { analyzeRhythm, type Rhythm } from './rhythm';
 import { estimateTuning, retune, timeScale } from './tuning';
+import { detectInstruments, type Instruments } from './instruments';
 import { timedChords } from '../guitar/chart';
 import { STEM_NAMES, type Stem, type StemName, type WorkerRequest, type WorkerResponse } from './protocol';
 
@@ -22,7 +23,7 @@ export interface Clip {
   fileDuration: number;
 }
 
-export type Stage = 'decode' | 'download' | 'load' | 'separate' | 'resample' | 'melody' | 'chords' | 'rhythm';
+export type Stage = 'decode' | 'download' | 'load' | 'separate' | 'resample' | 'melody' | 'chords' | 'rhythm' | 'instruments';
 
 export interface ProgressEvent {
   stage: Stage;
@@ -43,6 +44,8 @@ export interface AnalysisResult {
   rhythm?: Rhythm | null;
   /** How far the recording sits from A = 440 tuning, in cents (notes and chords are already corrected for it). */
   tuningCents?: number;
+  /** Which instrument plays each part, for note playback. Missing on older saves (see instrumentsFor). */
+  instruments?: Instruments | null;
   backend: string;
   timings: Record<string, number>;
 }
@@ -195,6 +198,17 @@ export class Analyzer {
     onProgress({ stage: 'rhythm', value: 1 });
     timings.rhythm = (performance.now() - t) / 1000;
 
+    t = performance.now();
+    onProgress({ stage: 'instruments', value: 0 });
+    let instruments: Instruments | null = null;
+    try {
+      instruments = await detectInstruments(sep.mono22k.vocals, sep.mono22k.other, BASIC_PITCH_SAMPLE_RATE, !opts.skipSeparation);
+    } catch (e) {
+      onLog(`Couldn't recognise the instruments (${(e as Error).message}); playback will use default sounds.`);
+    }
+    onProgress({ stage: 'instruments', value: 1 });
+    timings.instruments = (performance.now() - t) / 1000;
+
     return {
       clip,
       stems: sep.stems,
@@ -204,6 +218,7 @@ export class Analyzer {
       chords,
       rhythm,
       tuningCents,
+      instruments,
       backend: sep.backend,
       timings,
     };
@@ -224,4 +239,18 @@ export function rhythmFor(result: AnalysisResult): Rhythm | null {
   const other = mono(result.stems.other);
   const drums = split ? mono(result.stems.drums) : new Float32Array(other.length);
   return rhythmFromMono(drums, other, result.chords, split ? undefined : other);
+}
+
+/** Instruments for a result, recognising them from the stems for results saved before this existed. */
+export async function instrumentsFor(result: AnalysisResult): Promise<Instruments | null> {
+  if (result.instruments !== undefined) return result.instruments;
+  const sr = result.clip.sampleRate;
+  const mono = (s: Stem) => toMono(s.left, s.right);
+  const split = !result.backend.startsWith('none');
+  try {
+    result.instruments = await detectInstruments(mono(result.stems.vocals), mono(result.stems.other), sr, split);
+  } catch {
+    result.instruments = null;
+  }
+  return result.instruments;
 }

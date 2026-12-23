@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { rhythmFor, type AnalysisResult } from './pipeline/analyze';
+import { instrumentsFor, rhythmFor, type AnalysisResult } from './pipeline/analyze';
+import { INSTRUMENT_NAMES, type InstrumentId, type Instruments } from './pipeline/instruments';
 import { suggestStrum } from './guitar/chart';
 import { chordVocabulary } from './pipeline/chords';
 import { keyName, midiToName, usesFlats } from './pipeline/music';
@@ -12,6 +13,12 @@ import { Guitar } from './Guitar';
 /** Stable per-result key so the guitar view resets (capo, line) when a different result is shown. */
 const resultIds = new WeakMap<AnalysisResult, number>();
 let nextResultId = 1;
+/** "Voice and Harmonica" style list of the distinct instruments in order. */
+function describe(ids: InstrumentId[]): string {
+  const names = [...new Set(ids)].map((id) => INSTRUMENT_NAMES[id]);
+  return names.length > 1 ? names.join(' and ') : (names[0] ?? 'nothing');
+}
+
 function resultKey(r: AnalysisResult): number {
   if (!resultIds.has(r)) resultIds.set(r, nextResultId++);
   return resultIds.get(r)!;
@@ -71,7 +78,9 @@ export function Results({ result }: { result: AnalysisResult }) {
   const [parts, setParts] = useState<PlayParts>({ vocal: true, top: !vocalsHaveNotes(result), chords: true });
   const [speed, setSpeed] = useState(1);
   const [volume, setVolume] = useState(0.8);
-  const [sound, setSound] = useState<Sound>('synth');
+  const [sound, setSound] = useState<Sound>('original');
+  const [instruments, setInstruments] = useState<Instruments | null | undefined>(result.instruments);
+  const [loadingSounds, setLoadingSounds] = useState(false);
 
 
   useEffect(() => {
@@ -108,13 +117,26 @@ export function Results({ result }: { result: AnalysisResult }) {
       playerRef.current.setMix(mix);
       playerRef.current.setVolume(volume);
       playerRef.current.setSound(sound, { rhythm, pattern: strum.pattern });
+      playerRef.current.setInstruments(instruments ?? null);
     }
     return playerRef.current;
   }
 
   async function playFrom(t: number, opts: { speed?: number; parts?: PlayParts } = {}) {
     const from = Math.max(0, Math.min(t, clip.duration - 0.1));
-    await player().play(from, opts.speed ?? speed, opts.parts ?? parts);
+    if (sound === 'original' && result.instruments === undefined) {
+      // Saved before instrument recognition existed: work it out now (first play only).
+      setLoadingSounds(true);
+      const found = await instrumentsFor(result);
+      setInstruments(found);
+      player().setInstruments(found);
+    }
+    setLoadingSounds(sound === 'original');
+    try {
+      await player().play(from, opts.speed ?? speed, opts.parts ?? parts);
+    } finally {
+      setLoadingSounds(false);
+    }
     setPlayhead(from);
   }
 
@@ -153,7 +175,7 @@ export function Results({ result }: { result: AnalysisResult }) {
 
       <section className="card player">
         <button className={playhead != null ? 'stop' : ''} onClick={() => (playhead != null ? stop() : playFrom(0))}>
-          {playhead != null ? '■ Stop' : '▶ Play the notes'}
+          {loadingSounds ? 'Loading sounds…' : playhead != null ? '■ Stop' : '▶ Play the notes'}
         </button>
         <div className="seg-ctl" role="group" aria-label="What to hear">
           {(
@@ -200,8 +222,8 @@ export function Results({ result }: { result: AnalysisResult }) {
         <div className="seg-ctl" role="group" aria-label="Sound">
           {(
             [
-              ['synth', 'Synth sound'],
-              ['guitar', 'Guitar sound'],
+              ['original', 'Original instrument'],
+              ['guitar', 'Guitar'],
             ] as const
           ).map(([k, label]) => (
             <button
@@ -250,6 +272,12 @@ export function Results({ result }: { result: AnalysisResult }) {
         <span className="muted small time">
           {fmtTime(clip.offset + (playhead ?? 0))} / {fmtTime(clip.offset + clip.duration)}
         </span>
+        {sound === 'original' && instruments && (
+          <p className="small full instruments">
+            Heard in the clip: melody on {describe(instruments.vocal.map((x) => x.id))}, top line on{' '}
+            {describe(instruments.other.map((x) => x.id))}, chords on {INSTRUMENT_NAMES[instruments.chords]}.
+          </p>
+        )}
         <p className="muted small full">
           Switch between "Notes + original" and "Original only" while it plays to compare. Click the piano roll or chord timeline to play
           from that spot.

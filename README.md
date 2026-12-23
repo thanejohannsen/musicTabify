@@ -41,3 +41,11 @@ Phones can't hold the splitting model in a browser tab, so on phones the clip is
 `.github/workflows/deploy-splitter.yml` deploys it whenever `server/` changes, using the `MODAL_TOKEN_ID` and
 `MODAL_TOKEN_SECRET` repository secrets. The site finds it through `VITE_SPLITTER_URL`, set in `deploy.yml`.
 `server/Dockerfile` runs the same app on any container host.
+
+## Credits
+
+- Instrument sounds for note playback: FluidR3_GM soundfont by Frank Wen, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/),
+  converted by [gleitz/midi-js-soundfonts](https://github.com/gleitz/midi-js-soundfonts) (`public/instruments/`, rebuilt with
+  `scripts/fetch-instruments.mjs`).
+- Instrument recognition: Google's [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) model
+  (Apache 2.0) run with [MediaPipe Tasks](https://developers.google.com/mediapipe) (`public/models/yamnet/`).
